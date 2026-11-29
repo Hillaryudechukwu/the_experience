@@ -91,7 +91,16 @@
       ],
       "expo-web-browser",
       "expo-apple-authentication",
-      "expo-iap"
+      "expo-iap",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true
+          }
+        }
+      ]
     ],
     "scheme": [
       "wayoa",
