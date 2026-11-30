@@ -102,7 +102,7 @@ Route::middleware(['guest.actor', 'throttle:api'])->group(function () {
         ->middleware(['auth:sanctum', 'throttle:30,1']);
 
     Route::get('destinations', [DestinationController::class, 'index']);
-    Route::post('destinations/activate', [DestinationController::class, 'activate'])->middleware(['subscribed', 'throttle:6,1']);
+    Route::post('destinations/activate', [DestinationController::class, 'activate'])->middleware(['subscribed', 'throttle:destination-activate']);
     Route::get('destination-imports/{import}', [DestinationImportController::class, 'show'])->middleware('throttle:30,1');
     Route::post('destination-imports/{import}/retry', [DestinationImportController::class, 'retry'])->middleware(['subscribed', 'throttle:10,1']);
     Route::get('destinations/{destination}', [DestinationController::class, 'show']);

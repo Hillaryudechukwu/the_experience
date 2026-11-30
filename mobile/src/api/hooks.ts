@@ -136,8 +136,47 @@ export function useActivateDestination() {
         candidate_token: candidateToken,
       })),
     onSuccess: () => client.invalidateQueries({ queryKey: ['destinations'] }),
-    onError: reportFailure('prepare that city'),
+    onError: (cause) => {
+      if (cause instanceof ApiError && cause.status === 429) {
+        showActivationLimit(cause);
+
+        return;
+      }
+
+      reportFailure('prepare that city')(cause);
+    },
   });
+}
+
+/**
+ * Two different limits answer 429 here. The daily ones (per traveller, per
+ * network, overall) say how long they last in `retry_after_seconds`, which can
+ * be most of a day; telling someone to wait a minute then would have them
+ * retry for hours. The per-minute limit says only "Too Many Attempts.", which
+ * tells a traveller nothing, so it gets plain words of its own.
+ */
+function showActivationLimit(cause: ApiError) {
+  const body = (cause.body ?? {}) as { retry_after_seconds?: unknown };
+  const seconds = typeof body.retry_after_seconds === 'number' ? body.retry_after_seconds : null;
+
+  if (seconds === null || seconds <= 60) {
+    showAlert(
+      'Give it a moment',
+      'You have asked for several cities in a row. Wait a minute, then try again.',
+    );
+
+    return;
+  }
+
+  const wait =
+    seconds < 3600
+      ? `${Math.ceil(seconds / 60)} minutes`
+      : `${Math.ceil(seconds / 3600)} ${Math.ceil(seconds / 3600) === 1 ? 'hour' : 'hours'}`;
+
+  showAlert(
+    'That is all for today',
+    `New cities can only be prepared a few times a day. You can prepare another in about ${wait}.`,
+  );
 }
 
 export function useDestinationImport(id: string | null) {

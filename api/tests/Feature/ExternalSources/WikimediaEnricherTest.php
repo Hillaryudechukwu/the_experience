@@ -59,6 +59,64 @@ class WikimediaEnricherTest extends TestCase
         Http::assertSent(fn ($request) => str_contains($request->url(), 'en.wikipedia.org'));
     }
 
+    /**
+     * "Millennium Park" is a Wikipedia article about Chicago. A Google place of
+     * the same name in Abuja must not be given Chicago's text and photograph.
+     */
+    public function test_a_name_fallback_article_in_another_city_is_not_used(): void
+    {
+        Http::fake($this->happyPath(['coordinates' => ['lat' => 41.8827, 'lon' => -87.6226]]));
+
+        $result = app(WikimediaEnricher::class)->enrich(new PlaceCandidate(
+            provider: 'google_places',
+            providerId: 'ChIJabuja',
+            name: 'Tower of London',
+            point: new GeoPoint(9.0707, 7.4997),
+        ));
+
+        $this->assertNull($result);
+    }
+
+    /** An article that cannot be placed on a map cannot be checked, so it is not used. */
+    public function test_a_name_fallback_article_without_coordinates_is_not_used(): void
+    {
+        Http::fake($this->happyPath(['coordinates' => null]));
+
+        $this->assertNull(app(WikimediaEnricher::class)->enrich(new PlaceCandidate(
+            provider: 'google_places',
+            providerId: 'ChIJnocoords',
+            name: 'Tower of London',
+            point: new GeoPoint(51.5081, -0.0759),
+        )));
+    }
+
+    /** A tagged article is the operator's own claim about the place, so it is not second-guessed. */
+    public function test_a_tagged_article_is_trusted_without_a_geotag_check(): void
+    {
+        Http::fake($this->happyPath(['coordinates' => null]));
+
+        $result = app(WikimediaEnricher::class)->enrich($this->candidate());
+
+        $this->assertNotNull($result);
+    }
+
+    /** A summary cached before coordinates were stored must not block a correct name match. */
+    public function test_a_summary_cached_without_coordinates_is_refetched(): void
+    {
+        Cache::put('wikimedia:v1:name:tower-of-london', [
+            'summary' => ['extract' => 'Old.', 'url' => 'https://en.wikipedia.org/wiki/Tower_of_London', 'thumbnail' => null, 'wikidata' => null],
+            'image' => null, 'wikidata' => null, 'wikipedia' => 'Tower of London',
+        ], 3600);
+        Http::fake($this->happyPath());
+
+        $this->assertNotNull(app(WikimediaEnricher::class)->enrich(new PlaceCandidate(
+            provider: 'google_places',
+            providerId: 'ChIJtower',
+            name: 'Tower of London',
+            point: new GeoPoint(51.5081, -0.0759),
+        )));
+    }
+
     public function test_a_name_fallback_miss_is_cached_as_empty(): void
     {
         Http::fake(['*' => Http::response([], 404)]);
@@ -71,7 +129,7 @@ class WikimediaEnricherTest extends TestCase
         );
 
         $this->assertNull(app(WikimediaEnricher::class)->enrich($candidate));
-        $this->assertTrue(Cache::has('wikimedia:v1:name:unremarkable-bench'));
+        $this->assertTrue(Cache::has('wikimedia:v2:name:unremarkable-bench'));
     }
 
     public function test_it_finds_the_article_through_wikidata_when_osm_did_not_tag_one(): void
@@ -102,7 +160,7 @@ class WikimediaEnricherTest extends TestCase
         );
 
         $this->assertNull(app(WikimediaEnricher::class)->enrich($candidate));
-        $this->assertTrue(Cache::has('wikimedia:v1:Q1'));
+        $this->assertTrue(Cache::has('wikimedia:v2:Q1'));
     }
 
     public function test_a_transient_failure_is_not_cached_as_an_absence(): void
@@ -117,7 +175,7 @@ class WikimediaEnricherTest extends TestCase
         );
 
         $this->assertNull(app(WikimediaEnricher::class)->enrich($candidate));
-        $this->assertFalse(Cache::has('wikimedia:v1:Q2'));
+        $this->assertFalse(Cache::has('wikimedia:v2:Q2'));
     }
 
     private function candidate(): PlaceCandidate
@@ -131,13 +189,15 @@ class WikimediaEnricherTest extends TestCase
         );
     }
 
-    private function happyPath(): array
+    /** @param array<string, mixed> $summary overrides for the Wikipedia summary */
+    private function happyPath(array $summary = []): array
     {
         return [
-            'en.wikipedia.org/*' => Http::response([
+            'en.wikipedia.org/*' => Http::response(array_merge([
                 'extract' => 'The Tower of London is a historic citadel on the north bank of the River Thames.',
+                'coordinates' => ['lat' => 51.5081, 'lon' => -0.0759],
                 'content_urls' => ['desktop' => ['page' => 'https://en.wikipedia.org/wiki/Tower_of_London']],
-            ]),
+            ], $summary)),
             'www.wikidata.org/*' => Http::response([
                 'claims' => ['P18' => [['mainsnak' => ['datavalue' => ['value' => 'Tower of London.jpg']]]]],
                 'entities' => ['Q62378' => ['sitelinks' => ['enwiki' => ['title' => 'Tower of London']]]],

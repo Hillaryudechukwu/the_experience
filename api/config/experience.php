@@ -685,6 +685,9 @@ return [
         ))),
         'daily_actor_limit' => (int) env('DESTINATION_ACTIVATION_DAILY_ACTOR_LIMIT', 5),
         'daily_ip_limit' => (int) env('DESTINATION_ACTIVATION_DAILY_IP_LIMIT', 10),
+        /* Per-minute ceiling for one network address, above the per-traveller
+           six, so invented guest tokens cannot each get a fresh bucket. */
+        'per_ip_per_minute' => (int) env('DESTINATION_ACTIVATION_PER_IP_PER_MINUTE', 30),
         'daily_global_limit' => (int) env('DESTINATION_ACTIVATION_DAILY_GLOBAL_LIMIT', 100),
         'place_limit' => (int) env('DESTINATION_ACTIVATION_PLACE_LIMIT', 20),
         'ready_minimum_published' => (int) env('DESTINATION_READY_MINIMUM_PUBLISHED', 5),

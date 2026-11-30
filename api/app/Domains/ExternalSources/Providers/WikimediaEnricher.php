@@ -8,6 +8,7 @@ use App\Domains\ExternalSources\Contracts\PlaceEnricher;
 use App\Domains\ExternalSources\DTO\PlaceCandidate;
 use App\Domains\ExternalSources\DTO\PlaceEnrichment;
 use App\Domains\ExternalSources\Services\OutboundHttp;
+use App\Domains\Shared\ValueObjects\GeoPoint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -24,6 +25,9 @@ use Illuminate\Support\Str;
  */
 class WikimediaEnricher implements PlaceEnricher
 {
+    /** How far a name-matched article's geotag may sit from the place. */
+    private const NAME_FALLBACK_MAX_METRES = 5000;
+
     public function __construct(private readonly OutboundHttp $http) {}
 
     public function key(): string
@@ -55,8 +59,11 @@ class WikimediaEnricher implements PlaceEnricher
          * rename or signature change turns every warm entry into an
          * unserialisation error rather than a miss.
          */
-        $key = 'wikimedia:v1:' . ($nameFallback
-            ? 'name:' . Str::slug($candidate->name)
+        /* v2: summaries now carry the article's coordinates, which the
+           name-fallback check needs. A v1 entry has none and would reject
+           every name-matched place until it expired. */
+        $key = 'wikimedia:v2:'.($nameFallback
+            ? 'name:'.Str::slug($candidate->name)
             : ($wikidata ?? $wikipedia));
         $payload = Cache::get($key);
 
@@ -104,6 +111,14 @@ class WikimediaEnricher implements PlaceEnricher
         $wikidata = $payload['wikidata'] ?? $wikidata;
         $wikipedia = $payload['wikipedia'] ?? $wikipedia;
 
+        /* A name is not an identity. "Millennium Park" is a Wikipedia article
+           about Chicago, and a place of the same name in Abuja would otherwise
+           be given Chicago's history and photograph. A name-matched article is
+           only this place if it is geotagged close to the place. */
+        if ($nameFallback && ! $this->isNearby($summary, $candidate->point)) {
+            return null;
+        }
+
         return new PlaceEnrichment(
             summary: $summary['extract'] ?? null,
             sourceName: $summary !== null ? 'Wikipedia' : null,
@@ -131,7 +146,7 @@ class WikimediaEnricher implements PlaceEnricher
      */
     public function cityImage(string $name, ?string $country = null): ?array
     {
-        $key = 'wikimedia:city:v1:' . Str::slug($name . ' ' . ($country ?? ''));
+        $key = 'wikimedia:city:v1:'.Str::slug($name.' '.($country ?? ''));
         $payload = Cache::get($key);
 
         if (! is_array($payload)) {
@@ -175,7 +190,26 @@ class WikimediaEnricher implements PlaceEnricher
         return $file === null ? null : $this->commonsImage($file);
     }
 
-    /** @return array{extract:string,url:string,thumbnail:?string,wikidata:?string}|null */
+    /**
+     * Whether a summary's geotag puts it within reach of the place.
+     *
+     * An article with no coordinates cannot be checked, so it is not trusted.
+     *
+     * @param  array{coordinates?:array{lat:float,lon:float}|null}|null  $summary
+     */
+    private function isNearby(?array $summary, GeoPoint $point): bool
+    {
+        $coordinates = $summary['coordinates'] ?? null;
+
+        if ($coordinates === null) {
+            return false;
+        }
+
+        return (new GeoPoint((float) $coordinates['lat'], (float) $coordinates['lon']))
+            ->distanceTo($point) <= self::NAME_FALLBACK_MAX_METRES;
+    }
+
+    /** @return array{extract:string,url:string,thumbnail:?string,wikidata:?string,coordinates:?array{lat:float,lon:float}}|null */
     private function wikipediaSummary(string $reference): ?array
     {
         /* OSM stores "en:Tower of London". */
@@ -200,9 +234,12 @@ class WikimediaEnricher implements PlaceEnricher
 
         return [
             'extract' => $extract,
-            'url' => $body['content_urls']['desktop']['page'] ?? "https://{$language}.wikipedia.org/wiki/" . rawurlencode($title),
+            'url' => $body['content_urls']['desktop']['page'] ?? "https://{$language}.wikipedia.org/wiki/".rawurlencode($title),
             'thumbnail' => $body['originalimage']['source'] ?? $body['thumbnail']['source'] ?? null,
             'wikidata' => $body['wikibase_item'] ?? null,
+            'coordinates' => isset($body['coordinates']['lat'], $body['coordinates']['lon'])
+                ? ['lat' => (float) $body['coordinates']['lat'], 'lon' => (float) $body['coordinates']['lon']]
+                : null,
         ];
     }
 
@@ -225,7 +262,7 @@ class WikimediaEnricher implements PlaceEnricher
 
         $title = $response->json("entities.{$entityId}.sitelinks.enwiki.title");
 
-        return is_string($title) && $title !== '' ? 'en:' . $title : null;
+        return is_string($title) && $title !== '' ? 'en:'.$title : null;
     }
 
     private function wikidataImage(string $entityId): ?string
@@ -253,7 +290,7 @@ class WikimediaEnricher implements PlaceEnricher
             ->for($this->key())
             ->get('https://commons.wikimedia.org/w/api.php', [
                 'action' => 'query',
-                'titles' => 'File:' . $fileName,
+                'titles' => 'File:'.$fileName,
                 'prop' => 'imageinfo',
                 'iiprop' => 'url|extmetadata',
                 'iiurlwidth' => 1200,
@@ -285,7 +322,7 @@ class WikimediaEnricher implements PlaceEnricher
             'licence' => $licence,
             'licence_url' => $meta['LicenseUrl']['value'] ?? null,
             'creator' => $this->plainText($meta['Artist']['value'] ?? null),
-            'source_url' => $info['descriptionurl'] ?? 'https://commons.wikimedia.org/wiki/File:' . rawurlencode($fileName),
+            'source_url' => $info['descriptionurl'] ?? 'https://commons.wikimedia.org/wiki/File:'.rawurlencode($fileName),
         ];
     }
 

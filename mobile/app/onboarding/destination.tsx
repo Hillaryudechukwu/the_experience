@@ -190,6 +190,10 @@ export default function Destination() {
   };
 
   const prepare = async (candidate: UncoveredPlace) => {
+    /* Each tap is a request, and the API allows a few a minute per traveller.
+       Ignore taps while one is already on its way. */
+    if (activate.isPending) return;
+
     const result = await activate.mutateAsync(candidate.candidate_token);
 
     if (result.import_id) {

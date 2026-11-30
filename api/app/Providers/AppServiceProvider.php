@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Domains\Identity\Models\GuestSession;
 use App\Domains\Notifications\Mail\BrevoTransport;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\RateLimiter;
@@ -65,6 +67,36 @@ class AppServiceProvider extends ServiceProvider
             return [
                 Limit::perMinute(120)->by($key),
                 Limit::perMinute((int) config('experience.rate_limits.api_per_ip_per_minute'))->by($request->ip()),
+            ];
+        });
+
+        /* Preparing a city is expensive, so it stays tight per traveller. It is
+           keyed by traveller rather than by IP: a hotel or conference wifi puts
+           many travellers behind one address, and they must not share one bucket.
+
+           Throttles run before ResolveActor (Laravel's middleware priority puts
+           them first), so the traveller is resolved here. Only a guest token we
+           actually issued earns its own bucket: an unknown one would otherwise
+           mint a fresh guest, and a client inventing one per request would get
+           a fresh bucket every time. Unknown tokens share the address bucket.
+
+           Real guests are cheap to mint too, so one address also has a ceiling,
+           set well above what a shared network of real travellers asks for in a
+           minute. The IP has a daily ceiling in DestinationActivationGate. */
+        RateLimiter::for('destination-activate', function (Request $request) {
+            $user = $request->user() ?? Auth::guard('sanctum')->user();
+            $token = $request->header('X-Guest-Token');
+
+            $traveller = match (true) {
+                $user !== null => 'user:'.$user->getAuthIdentifier(),
+                is_string($token) && $token !== '' && GuestSession::query()->where('token', $token)->exists() => 'guest:'.hash('sha256', $token),
+                default => 'ip:'.$request->ip(),
+            };
+
+            return [
+                Limit::perMinute(6)->by('destination-activate:'.$traveller),
+                Limit::perMinute((int) config('experience.destination_activation.per_ip_per_minute', 30))
+                    ->by('destination-activate-ip:'.$request->ip()),
             ];
         });
     }
