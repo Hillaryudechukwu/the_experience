@@ -8,6 +8,7 @@ use App\Domains\ExternalSources\Contracts\PlaceEnricher;
 use App\Domains\ExternalSources\DTO\PlaceCandidate;
 use App\Domains\ExternalSources\DTO\PlaceEnrichment;
 use App\Domains\ExternalSources\Services\OutboundHttp;
+use App\Domains\Shared\ValueObjects\GeoPoint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -24,6 +25,9 @@ use Illuminate\Support\Str;
  */
 class WikimediaEnricher implements PlaceEnricher
 {
+    /** How far a name-matched article's geotag may sit from the place. */
+    private const NAME_FALLBACK_MAX_METRES = 5000;
+
     public function __construct(private readonly OutboundHttp $http) {}
 
     public function key(): string
@@ -104,6 +108,14 @@ class WikimediaEnricher implements PlaceEnricher
         $wikidata = $payload['wikidata'] ?? $wikidata;
         $wikipedia = $payload['wikipedia'] ?? $wikipedia;
 
+        /* A name is not an identity. "Millennium Park" is a Wikipedia article
+           about Chicago, and a place of the same name in Abuja would otherwise
+           be given Chicago's history and photograph. A name-matched article is
+           only this place if it is geotagged close to the place. */
+        if ($nameFallback && ! $this->isNearby($summary, $candidate->point)) {
+            return null;
+        }
+
         return new PlaceEnrichment(
             summary: $summary['extract'] ?? null,
             sourceName: $summary !== null ? 'Wikipedia' : null,
@@ -175,7 +187,26 @@ class WikimediaEnricher implements PlaceEnricher
         return $file === null ? null : $this->commonsImage($file);
     }
 
-    /** @return array{extract:string,url:string,thumbnail:?string,wikidata:?string}|null */
+    /**
+     * Whether a summary's geotag puts it within reach of the place.
+     *
+     * An article with no coordinates cannot be checked, so it is not trusted.
+     *
+     * @param  array{coordinates?:array{lat:float,lon:float}|null}|null  $summary
+     */
+    private function isNearby(?array $summary, GeoPoint $point): bool
+    {
+        $coordinates = $summary['coordinates'] ?? null;
+
+        if ($coordinates === null) {
+            return false;
+        }
+
+        return (new GeoPoint((float) $coordinates['lat'], (float) $coordinates['lon']))
+            ->distanceTo($point) <= self::NAME_FALLBACK_MAX_METRES;
+    }
+
+    /** @return array{extract:string,url:string,thumbnail:?string,wikidata:?string,coordinates:?array{lat:float,lon:float}}|null */
     private function wikipediaSummary(string $reference): ?array
     {
         /* OSM stores "en:Tower of London". */
@@ -203,6 +234,9 @@ class WikimediaEnricher implements PlaceEnricher
             'url' => $body['content_urls']['desktop']['page'] ?? "https://{$language}.wikipedia.org/wiki/" . rawurlencode($title),
             'thumbnail' => $body['originalimage']['source'] ?? $body['thumbnail']['source'] ?? null,
             'wikidata' => $body['wikibase_item'] ?? null,
+            'coordinates' => isset($body['coordinates']['lat'], $body['coordinates']['lon'])
+                ? ['lat' => (float) $body['coordinates']['lat'], 'lon' => (float) $body['coordinates']['lon']]
+                : null,
         ];
     }
 
