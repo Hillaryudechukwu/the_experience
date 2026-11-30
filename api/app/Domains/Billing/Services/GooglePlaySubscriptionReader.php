@@ -110,6 +110,111 @@ class GooglePlaySubscriptionReader
     }
 
     /**
+     * Acknowledge a paid Play purchase that nobody has acknowledged yet.
+     *
+     * Play refunds any subscription it has not seen acknowledged within three
+     * days, and the app acknowledges only after a successful refresh. A
+     * purchase whose refresh was refused (Play still confirming, or a
+     * payment that was pending) is therefore left open and refunded. This
+     * acknowledges it as soon as the store says it is paid.
+     *
+     * Acknowledging does not grant access. It only tells Play the purchase
+     * was delivered; a WAYOA account still has to claim it by restoring.
+     *
+     * @param  SubscriptionDetail  $detail
+     */
+    public function acknowledgeIfOwed(string $purchaseToken, array $detail, ?string $productId = null): bool
+    {
+        if (! $this->isPaidAndUnacknowledged($detail)) {
+            return false;
+        }
+
+        $package = (string) config('experience.billing.google.package_name');
+        $credentials = $this->credentials();
+
+        if ($package === '' || $credentials === null) {
+            return false;
+        }
+
+        $accessToken = $this->accessToken($credentials);
+
+        if ($accessToken === null) {
+            return false;
+        }
+
+        $productId = $productId !== null && $productId !== ''
+            ? $productId
+            : (string) ($detail['productId'] ?? config('experience.billing.products.google'));
+
+        $url = sprintf(
+            'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/%s/purchases/subscriptions/%s/tokens/%s:acknowledge',
+            rawurlencode($package),
+            rawurlencode($productId),
+            rawurlencode($purchaseToken),
+        );
+
+        try {
+            $response = Http::connectTimeout(3)
+                ->timeout(10)
+                ->withToken($accessToken)
+                ->acceptJson()
+                ->asJson()
+                ->post($url, new \stdClass);
+        } catch (\Throwable $exception) {
+            Log::warning('Play acknowledge could not reach Play.', [
+                'reason' => $exception->getMessage(),
+            ]);
+
+            return false;
+        }
+
+        if (! $response->successful()) {
+            Log::warning('Play acknowledge failed.', [
+                'status' => $response->status(),
+                'reason' => data_get($response->json(), 'error.errors.0.reason')
+                    ?? data_get($response->json(), 'error.message'),
+            ]);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Only a purchase Play has charged for and not yet had acknowledged.
+     * A pending charge is left alone: it has not gone through, so there is
+     * nothing to acknowledge yet. Once it clears, the next notification or
+     * refresh picks it up.
+     *
+     * @param  SubscriptionDetail  $detail
+     */
+    public function isPaidAndUnacknowledged(array $detail): bool
+    {
+        $acknowledgement = $detail['acknowledgementState'] ?? null;
+
+        /* v1 is an int (0 = pending); v2 is the enum name. */
+        $unacknowledged = $acknowledgement === 0
+            || $acknowledgement === '0'
+            || $acknowledgement === 'ACKNOWLEDGEMENT_STATE_PENDING';
+
+        if (! $unacknowledged) {
+            return false;
+        }
+
+        if (isset($detail['subscriptionState'])) {
+            return in_array($detail['subscriptionState'], [
+                'SUBSCRIPTION_STATE_ACTIVE',
+                'SUBSCRIPTION_STATE_CANCELED',
+                'SUBSCRIPTION_STATE_IN_GRACE_PERIOD',
+            ], true);
+        }
+
+        /* v1 has no state, only whether the charge went through (1 = paid). */
+        return in_array($detail['paymentState'] ?? null, [1, 2], true);
+    }
+
+    /**
      * @return SubscriptionDetail|null
      */
     private function readV2(string $package, string $token, string $accessToken): ?array

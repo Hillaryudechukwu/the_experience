@@ -18,6 +18,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response;
 
+use function Illuminate\Support\defer;
+
 class BillingController extends ApiController
 {
     public function __construct(
@@ -180,7 +182,23 @@ class BillingController extends ApiController
             payload: ['source' => 'refresh', 'detail' => $detail],
         );
 
-        return $this->claimAndPresent($request, $userId, $notification);
+        $response = $this->claimAndPresent($request, $userId, $notification);
+
+        /* Only once the purchase is linked here. A refused claim (another
+           account owns it) is not ours to acknowledge. */
+        if ($response->isSuccessful()) {
+            /* Play's own product for the token, not the one the app sent:
+               the acknowledge URL must name what was actually bought.
+               Deferred past the response: access is already granted, so
+               Restore shouldn't wait on Play. A failure is retried by the
+               hourly billing:acknowledge-google sweep. */
+            $playSubscriptions = $this->playSubscriptions;
+            $token = $validated['purchase_token'];
+            $ackProductId = isset($detail['productId']) ? (string) $detail['productId'] : $productId;
+            defer(fn () => $playSubscriptions->acknowledgeIfOwed($token, $detail, $ackProductId));
+        }
+
+        return $response;
     }
 
     /**

@@ -46,3 +46,10 @@ Schedule::command('bookings:prune-anonymised')
 Schedule::command('experience:backfill-imagery all --limit=40')
     ->dailyAt('03:30')
     ->withoutOverlapping(120);
+
+/* Play refunds a purchase nobody acknowledges within three days. The webhook
+   and refresh acknowledge on the spot but don't retry when Play fails, so
+   this sweep is what catches those before the refund. */
+Schedule::command('billing:acknowledge-google')
+    ->hourly()
+    ->withoutOverlapping(60);
