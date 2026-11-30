@@ -10,6 +10,7 @@ use App\Domains\Billing\Services\GooglePlaySubscriptionReader;
 use App\Domains\Billing\SubscriptionState;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -73,5 +74,14 @@ class AcknowledgeGooglePurchasesTest extends TestCase
         });
 
         $this->artisan('billing:acknowledge-google')->assertFailed();
+    }
+
+    public function test_sweep_runs_hourly_so_failed_acknowledgements_are_retried(): void
+    {
+        $event = collect(app(Schedule::class)->events())
+            ->first(fn ($event) => str_contains((string) $event->command, 'billing:acknowledge-google'));
+
+        $this->assertNotNull($event, 'billing:acknowledge-google is not scheduled.');
+        $this->assertSame('0 * * * *', $event->expression);
     }
 }
