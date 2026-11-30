@@ -67,5 +67,17 @@ class AppServiceProvider extends ServiceProvider
                 Limit::perMinute((int) config('experience.rate_limits.api_per_ip_per_minute'))->by($request->ip()),
             ];
         });
+
+        /* Preparing a city is expensive, so it stays tight per traveller. It is
+           keyed by guest token rather than IP: a hotel or conference wifi puts
+           many travellers behind one address, and they must not share one bucket.
+           The IP still has a daily ceiling in DestinationActivationGate. */
+        RateLimiter::for('destination-activate', function (Request $request) {
+            $key = $request->user()?->id
+                ? 'user:'.$request->user()->id
+                : 'guest:'.($request->header('X-Guest-Token') ?: $request->ip());
+
+            return Limit::perMinute(6)->by('destination-activate:'.$key);
+        });
     }
 }

@@ -136,7 +136,20 @@ export function useActivateDestination() {
         candidate_token: candidateToken,
       })),
     onSuccess: () => client.invalidateQueries({ queryKey: ['destinations'] }),
-    onError: reportFailure('prepare that city'),
+    onError: (cause) => {
+      /* The server's own wording here is "Too Many Attempts.", which tells a
+         traveller nothing. This is the per-minute limit, not a fault. */
+      if (cause instanceof ApiError && cause.status === 429) {
+        showAlert(
+          'Give it a moment',
+          'You have asked for several cities in a row. Wait a minute, then try again.',
+        );
+
+        return;
+      }
+
+      reportFailure('prepare that city')(cause);
+    },
   });
 }
 

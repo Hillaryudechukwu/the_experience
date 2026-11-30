@@ -296,6 +296,40 @@ class DestinationActivationTest extends TestCase
         ])->assertStatus(503);
     }
 
+    /**
+     * The per-minute limit is per traveller. One guest exhausting it must not
+     * stop another guest on the same network address from preparing a city.
+     */
+    public function test_per_minute_activation_limit_is_per_guest_not_per_address(): void
+    {
+        config()->set('experience.destination_activation.daily_actor_limit', 100);
+        config()->set('experience.destination_activation.daily_ip_limit', 100);
+        config()->set('experience.destination_activation.daily_global_limit', 100);
+
+        $first = $this->postJson('/api/destinations/activate', [
+            'candidate_token' => $this->candidateToken(),
+        ])->assertAccepted();
+        $guestA = $first->headers->get('X-Guest-Token');
+
+        for ($i = 0; $i < 6; $i++) {
+            $this->postJson('/api/destinations/activate', [
+                'candidate_token' => $this->candidateToken(),
+            ], ['X-Guest-Token' => $guestA])->assertSuccessful();
+        }
+
+        $this->postJson('/api/destinations/activate', [
+            'candidate_token' => $this->candidateToken(),
+        ], ['X-Guest-Token' => $guestA])->assertTooManyRequests();
+
+        $guestB = $this->postJson('/api/destinations/activate', [
+            'candidate_token' => $this->candidateToken(),
+        ])->assertAccepted()->headers->get('X-Guest-Token');
+
+        $this->postJson('/api/destinations/activate', [
+            'candidate_token' => $this->candidateToken(),
+        ], ['X-Guest-Token' => $guestB])->assertSuccessful();
+    }
+
     public function test_global_daily_limit_applies_across_different_guests(): void
     {
         config()->set('experience.destination_activation.daily_global_limit', 1);
