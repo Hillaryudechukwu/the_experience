@@ -199,6 +199,11 @@ class BillingRefreshTest extends TestCase
                     'autoRenewing' => true,
                     'subscriptionState' => 'SUBSCRIPTION_STATE_ACTIVE',
                 ]);
+            /* Linked to this account, so the purchase is acknowledged. */
+            $mock->shouldReceive('acknowledgeIfOwed')
+                ->once()
+                ->with('play-token-1', Mockery::type('array'), 'wayoa_monthly')
+                ->andReturn(true);
         });
 
         $this->postJson('/api/billing/google/refresh', [
@@ -208,6 +213,37 @@ class BillingRefreshTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.can_use', true)
             ->assertJsonPath('data.store', 'google');
+    }
+
+    public function test_google_refresh_does_not_acknowledge_a_token_owned_by_another_account(): void
+    {
+        $owner = User::factory()->create();
+        Subscription::query()->create([
+            'user_id' => $owner->id,
+            'store' => 'google',
+            'product_id' => 'wayoa_monthly',
+            'original_transaction_id' => 'play-token-owned',
+            'state' => SubscriptionState::Active,
+            'paid_until' => CarbonImmutable::now()->addDays(7),
+            'auto_renew' => true,
+            'environment' => 'sandbox',
+        ]);
+
+        Sanctum::actingAs(User::factory()->create());
+
+        $this->mock(GooglePlaySubscriptionReader::class, function ($mock) {
+            $mock->shouldReceive('read')->once()->andReturn([
+                'expiryTimeMillis' => CarbonImmutable::now()->addDays(7)->getTimestampMs(),
+                'productId' => 'wayoa_monthly',
+                'subscriptionState' => 'SUBSCRIPTION_STATE_ACTIVE',
+            ]);
+            /* Another account owns this purchase, so the claim is refused and
+               nothing here is ours to acknowledge. */
+            $mock->shouldNotReceive('acknowledgeIfOwed');
+        });
+
+        $this->postJson('/api/billing/google/refresh', ['purchase_token' => 'play-token-owned'])
+            ->assertStatus(409);
     }
 
     public function test_google_refresh_fails_closed_when_play_cannot_be_read(): void
@@ -367,6 +403,8 @@ class BillingRefreshTest extends TestCase
                 'autoRenewing' => true,
                 'subscriptionState' => 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD',
             ]);
+            /* Linked, so acknowledged; the grace period itself opens nothing. */
+            $mock->shouldReceive('acknowledgeIfOwed')->once()->andReturn(false);
         });
 
         $this->postJson('/api/billing/google/refresh', ['purchase_token' => 'play-token-grace'])
@@ -388,6 +426,7 @@ class BillingRefreshTest extends TestCase
                 'productId' => 'wayoa_monthly',
                 'subscriptionState' => 'SUBSCRIPTION_STATE_CANCELED',
             ]);
+            $mock->shouldReceive('acknowledgeIfOwed')->once()->andReturn(false);
         });
 
         $this->postJson('/api/billing/google/refresh', ['purchase_token' => 'play-token-cancelled'])
@@ -520,6 +559,11 @@ class BillingRefreshTest extends TestCase
                     'autoRenewing' => true,
                     'productId' => 'wayoa_monthly',
                 ]);
+            /* A paid renewal is acknowledged as soon as Play reports it. */
+            $mock->shouldReceive('acknowledgeIfOwed')
+                ->once()
+                ->with('play-token-renew', Mockery::type('array'), 'wayoa_monthly')
+                ->andReturn(true);
         });
 
         $this->mock(GooglePubSubVerifier::class, function ($mock) {

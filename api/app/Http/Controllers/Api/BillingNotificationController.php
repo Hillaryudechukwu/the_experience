@@ -10,6 +10,7 @@ use App\Domains\Billing\Services\GoogleNotificationMapper;
 use App\Domains\Billing\Services\GooglePlaySubscriptionReader;
 use App\Domains\Billing\Services\GooglePubSubVerifier;
 use App\Domains\Billing\Services\SubscriptionWriter;
+use App\Domains\Billing\SubscriptionState;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -93,6 +94,16 @@ class BillingNotificationController extends ApiController
         }
 
         $this->writer->apply($notification);
+
+        /* A paid purchase Play has not seen acknowledged gets refunded in
+           three days. Acknowledge it now, whether or not a WAYOA account has
+           claimed it yet; claiming is a separate step (see the reader). */
+        if ($detail !== null && in_array($notification->state, [
+            SubscriptionState::Active,
+            SubscriptionState::ActiveUntilPeriodEnd,
+        ], true)) {
+            $this->playSubscriptions->acknowledgeIfOwed($token, $detail, $productId);
+        }
 
         return response()->json(['code' => 'applied']);
     }

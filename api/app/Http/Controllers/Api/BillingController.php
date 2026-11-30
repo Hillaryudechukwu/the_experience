@@ -180,7 +180,19 @@ class BillingController extends ApiController
             payload: ['source' => 'refresh', 'detail' => $detail],
         );
 
-        return $this->claimAndPresent($request, $userId, $notification);
+        $response = $this->claimAndPresent($request, $userId, $notification);
+
+        /* Only once the purchase is linked here. A refused claim (another
+           account owns it) is not ours to acknowledge. */
+        if ($response->isSuccessful()) {
+            $this->playSubscriptions->acknowledgeIfOwed(
+                $validated['purchase_token'],
+                $detail,
+                is_string($productId) ? $productId : null,
+            );
+        }
+
+        return $response;
     }
 
     /**

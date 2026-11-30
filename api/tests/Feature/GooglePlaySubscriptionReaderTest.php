@@ -118,6 +118,104 @@ class GooglePlaySubscriptionReaderTest extends TestCase
         $this->assertTrue($detail['autoRenewing']);
     }
 
+    /**
+     * @return array<string, array{0: array<string, mixed>, 1: bool}>
+     */
+    public static function acknowledgementCases(): array
+    {
+        return [
+            'paid and not acknowledged (v2)' => [[
+                'subscriptionState' => 'SUBSCRIPTION_STATE_ACTIVE',
+                'acknowledgementState' => 'ACKNOWLEDGEMENT_STATE_PENDING',
+            ], true],
+            'cancelled but paid, not acknowledged (v2)' => [[
+                'subscriptionState' => 'SUBSCRIPTION_STATE_CANCELED',
+                'acknowledgementState' => 'ACKNOWLEDGEMENT_STATE_PENDING',
+            ], true],
+            'paid and not acknowledged (v1)' => [[
+                'paymentState' => 1,
+                'acknowledgementState' => 0,
+            ], true],
+            'already acknowledged (v2)' => [[
+                'subscriptionState' => 'SUBSCRIPTION_STATE_ACTIVE',
+                'acknowledgementState' => 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+            ], false],
+            'already acknowledged (v1)' => [[
+                'paymentState' => 1,
+                'acknowledgementState' => 1,
+            ], false],
+            'pending payment is not owed an acknowledgement' => [[
+                'subscriptionState' => 'SUBSCRIPTION_STATE_PENDING',
+                'acknowledgementState' => 'ACKNOWLEDGEMENT_STATE_PENDING',
+            ], false],
+            'v1 pending payment is not owed an acknowledgement' => [[
+                'paymentState' => 0,
+                'acknowledgementState' => 0,
+            ], false],
+            'refunded or expired is not acknowledged' => [[
+                'subscriptionState' => 'SUBSCRIPTION_STATE_EXPIRED',
+                'acknowledgementState' => 'ACKNOWLEDGEMENT_STATE_PENDING',
+            ], false],
+            'state unknown, so nothing is sent' => [[
+                'acknowledgementState' => 'ACKNOWLEDGEMENT_STATE_PENDING',
+            ], false],
+        ];
+    }
+
+    /** @param  array<string, mixed>  $detail */
+    #[DataProvider('acknowledgementCases')]
+    public function test_acknowledges_only_a_paid_purchase_nobody_has_acknowledged(array $detail, bool $expected): void
+    {
+        $this->configureServiceAccount();
+
+        Http::fake([
+            'https://oauth2.googleapis.com/token' => Http::response(['access_token' => 'ya29.test', 'expires_in' => 3600]),
+            'https://androidpublisher.googleapis.com/*' => Http::response([]),
+        ]);
+
+        $result = app(GooglePlaySubscriptionReader::class)->acknowledgeIfOwed('purchase-token', $detail, 'wayoa_monthly');
+
+        $this->assertSame($expected, $result);
+
+        $sent = Http::recorded(fn ($request) => $request->method() === 'POST'
+            && str_contains($request->url(), 'androidpublisher.googleapis.com'));
+
+        $this->assertCount($expected ? 1 : 0, $sent);
+    }
+
+    public function test_acknowledges_against_the_subscription_acknowledge_endpoint(): void
+    {
+        $this->configureServiceAccount();
+
+        Http::fake([
+            'https://oauth2.googleapis.com/token' => Http::response(['access_token' => 'ya29.test', 'expires_in' => 3600]),
+            'https://androidpublisher.googleapis.com/*' => Http::response([]),
+        ]);
+
+        $this->assertTrue(app(GooglePlaySubscriptionReader::class)->acknowledgeIfOwed('purchase-token', [
+            'subscriptionState' => 'SUBSCRIPTION_STATE_ACTIVE',
+            'acknowledgementState' => 'ACKNOWLEDGEMENT_STATE_PENDING',
+        ], 'wayoa_monthly'));
+
+        Http::assertSent(fn ($request) => $request->method() === 'POST'
+            && $request->url() === 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/uk.co.synteric.experience/purchases/subscriptions/wayoa_monthly/tokens/purchase-token:acknowledge');
+    }
+
+    public function test_a_failed_acknowledgement_reports_false_without_throwing(): void
+    {
+        $this->configureServiceAccount();
+
+        Http::fake([
+            'https://oauth2.googleapis.com/token' => Http::response(['access_token' => 'ya29.test', 'expires_in' => 3600]),
+            'https://androidpublisher.googleapis.com/*' => Http::response(['error' => ['message' => 'nope']], 500),
+        ]);
+
+        $this->assertFalse(app(GooglePlaySubscriptionReader::class)->acknowledgeIfOwed('purchase-token', [
+            'subscriptionState' => 'SUBSCRIPTION_STATE_ACTIVE',
+            'acknowledgementState' => 'ACKNOWLEDGEMENT_STATE_PENDING',
+        ], 'wayoa_monthly'));
+    }
+
     public function test_reads_when_private_key_newlines_were_double_escaped_in_env(): void
     {
         $key = openssl_pkey_new([
