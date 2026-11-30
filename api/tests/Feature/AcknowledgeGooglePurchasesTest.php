@@ -12,6 +12,8 @@ use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Log;
+use Mockery;
 use Tests\TestCase;
 
 class AcknowledgeGooglePurchasesTest extends TestCase
@@ -55,6 +57,7 @@ class AcknowledgeGooglePurchasesTest extends TestCase
             $mock->shouldReceive('isConfigured')->andReturn(true);
             $mock->shouldReceive('read')->with('token-linked', 'wayoa_monthly')->once()->andReturn($paid);
             $mock->shouldReceive('read')->with('token-unlinked', 'wayoa_monthly')->once()->andReturn(null);
+            $mock->shouldReceive('isPaidAndUnacknowledged')->with($paid)->once()->andReturn(true);
             $mock->shouldReceive('acknowledgeIfOwed')
                 ->once()
                 ->with('token-linked', $paid, 'wayoa_monthly')
@@ -62,7 +65,7 @@ class AcknowledgeGooglePurchasesTest extends TestCase
         });
 
         $this->artisan('billing:acknowledge-google')
-            ->expectsOutputToContain('Checked 2 Play tokens: acknowledged 1, skipped 1')
+            ->expectsOutputToContain('Checked 2 Play tokens: acknowledged 1, failed 0, skipped 1')
             ->assertSuccessful();
     }
 
@@ -73,7 +76,89 @@ class AcknowledgeGooglePurchasesTest extends TestCase
             $mock->shouldNotReceive('read');
         });
 
-        $this->artisan('billing:acknowledge-google')->assertFailed();
+        $this->artisan('billing:acknowledge-google')
+            ->expectsOutputToContain('not configured')
+            ->assertSuccessful();
+    }
+
+    public function test_sweep_only_looks_at_recent_purchases_unless_asked_for_all(): void
+    {
+        $this->subscription('token-recent', CarbonImmutable::now()->subDay());
+        $this->subscription('token-old', CarbonImmutable::now()->subDays(30));
+
+        $this->mock(GooglePlaySubscriptionReader::class, function ($mock) {
+            $mock->shouldReceive('isConfigured')->andReturn(true);
+            $mock->shouldReceive('read')->with('token-recent', 'wayoa_monthly')->once()->andReturn(null);
+            $mock->shouldNotReceive('read')->with('token-old', Mockery::any());
+        });
+
+        $this->artisan('billing:acknowledge-google')
+            ->expectsOutputToContain('Checked 1 Play tokens')
+            ->assertSuccessful();
+
+        $this->mock(GooglePlaySubscriptionReader::class, function ($mock) {
+            $mock->shouldReceive('isConfigured')->andReturn(true);
+            $mock->shouldReceive('read')->twice()->andReturn(null);
+        });
+
+        $this->artisan('billing:acknowledge-google', ['--all' => true])
+            ->expectsOutputToContain('Checked 2 Play tokens')
+            ->assertSuccessful();
+    }
+
+    public function test_dry_run_counts_owed_purchases_without_acknowledging(): void
+    {
+        $this->subscription('token-owed', CarbonImmutable::now());
+
+        $this->mock(GooglePlaySubscriptionReader::class, function ($mock) {
+            $mock->shouldReceive('isConfigured')->andReturn(true);
+            $mock->shouldReceive('read')->once()->andReturn(['acknowledgementState' => 0, 'paymentState' => 1]);
+            $mock->shouldReceive('isPaidAndUnacknowledged')->once()->andReturn(true);
+            $mock->shouldNotReceive('acknowledgeIfOwed');
+        });
+
+        $this->artisan('billing:acknowledge-google', ['--dry-run' => true])
+            ->expectsOutputToContain('would acknowledge 1')
+            ->assertSuccessful();
+    }
+
+    public function test_an_owed_purchase_that_fails_to_acknowledge_is_reported(): void
+    {
+        $this->subscription('token-stuck', CarbonImmutable::now());
+
+        $this->mock(GooglePlaySubscriptionReader::class, function ($mock) {
+            $mock->shouldReceive('isConfigured')->andReturn(true);
+            $mock->shouldReceive('read')->once()->andReturn(['acknowledgementState' => 0, 'paymentState' => 1]);
+            $mock->shouldReceive('isPaidAndUnacknowledged')->once()->andReturn(true);
+            $mock->shouldReceive('acknowledgeIfOwed')->once()->andReturn(false);
+        });
+
+        Log::spy();
+
+        $this->artisan('billing:acknowledge-google')
+            ->expectsOutputToContain('acknowledged 0, failed 1')
+            ->assertFailed();
+
+        Log::shouldHaveReceived('warning')
+            ->withArgs(fn ($message, $context) => $message === 'Play purchase still unacknowledged after sweep.'
+                && $context['token_hash'] === hash('sha256', 'token-stuck'))
+            ->once();
+    }
+
+    private function subscription(string $token, CarbonImmutable $createdAt): void
+    {
+        $subscription = Subscription::query()->create([
+            'user_id' => User::factory()->create()->id,
+            'store' => 'google',
+            'product_id' => 'wayoa_monthly',
+            'original_transaction_id' => $token,
+            'state' => SubscriptionState::Active,
+            'paid_until' => CarbonImmutable::now()->addDays(20),
+            'auto_renew' => true,
+            'environment' => 'production',
+        ]);
+
+        $subscription->forceFill(['created_at' => $createdAt])->save();
     }
 
     public function test_sweep_runs_hourly_so_failed_acknowledgements_are_retried(): void

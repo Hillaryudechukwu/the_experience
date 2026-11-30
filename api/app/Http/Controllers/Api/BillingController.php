@@ -185,10 +185,12 @@ class BillingController extends ApiController
         /* Only once the purchase is linked here. A refused claim (another
            account owns it) is not ours to acknowledge. */
         if ($response->isSuccessful()) {
+            /* Play's own product for the token, not the one the app sent:
+               the acknowledge URL must name what was actually bought. */
             $this->playSubscriptions->acknowledgeIfOwed(
                 $validated['purchase_token'],
                 $detail,
-                is_string($productId) ? $productId : null,
+                isset($detail['productId']) ? (string) $detail['productId'] : $productId,
             );
         }
 

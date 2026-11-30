@@ -15,6 +15,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
+use function Illuminate\Support\defer;
+
 /**
  * Where the stores tell us what they did (Subscription JEM §11 P3).
  *
@@ -96,13 +98,17 @@ class BillingNotificationController extends ApiController
         $this->writer->apply($notification);
 
         /* A paid purchase Play has not seen acknowledged gets refunded in
-           three days. Acknowledge it now, whether or not a WAYOA account has
-           claimed it yet; claiming is a separate step (see the reader). */
+           three days. Acknowledge it whether or not a WAYOA account has
+           claimed it yet; claiming is a separate step (see the reader).
+           Deferred past the response so a slow Play call can't push us over
+           Pub/Sub's push deadline; a failure is retried by the hourly
+           billing:acknowledge-google sweep. */
         if ($detail !== null && in_array($notification->state, [
             SubscriptionState::Active,
             SubscriptionState::ActiveUntilPeriodEnd,
         ], true)) {
-            $this->playSubscriptions->acknowledgeIfOwed($token, $detail, $productId);
+            $playSubscriptions = $this->playSubscriptions;
+            defer(fn () => $playSubscriptions->acknowledgeIfOwed($token, $detail, $productId));
         }
 
         return response()->json(['code' => 'applied']);
