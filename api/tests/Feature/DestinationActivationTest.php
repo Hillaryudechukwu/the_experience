@@ -13,10 +13,12 @@ use App\Domains\Destinations\Models\Destination;
 use App\Domains\Destinations\Models\DestinationImport;
 use App\Domains\Destinations\Services\DestinationCandidateToken;
 use App\Domains\Destinations\ValueObjects\DestinationCandidate;
+use App\Domains\Identity\Models\GuestSession;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class DestinationActivationTest extends TestCase
@@ -328,6 +330,54 @@ class DestinationActivationTest extends TestCase
         $this->postJson('/api/destinations/activate', [
             'candidate_token' => $this->candidateToken(),
         ], ['X-Guest-Token' => $guestB])->assertSuccessful();
+    }
+
+    /**
+     * An unknown token would just mint a new guest, so it must not earn its own
+     * bucket: a client inventing one per request shares the address's.
+     */
+    public function test_invented_guest_tokens_share_the_address_limit(): void
+    {
+        $this->allowManyPerDay();
+
+        for ($i = 0; $i < 6; $i++) {
+            $this->postJson('/api/destinations/activate', [
+                'candidate_token' => $this->candidateToken(),
+            ], ['X-Guest-Token' => 'invented-'.$i])->assertSuccessful();
+        }
+
+        $this->postJson('/api/destinations/activate', [
+            'candidate_token' => $this->candidateToken(),
+        ], ['X-Guest-Token' => 'invented-6'])->assertTooManyRequests();
+    }
+
+    /** Real guests are cheap to mint, so one address has a per-minute ceiling of its own. */
+    public function test_one_address_has_a_per_minute_ceiling_across_real_guests(): void
+    {
+        $this->allowManyPerDay();
+        config()->set('experience.destination_activation.per_ip_per_minute', 8);
+
+        $tokens = collect(range(1, 9))->map(fn () => GuestSession::create([
+            'token' => Str::random(48),
+            'last_seen_at' => now(),
+        ])->token);
+
+        foreach ($tokens->take(8) as $token) {
+            $this->postJson('/api/destinations/activate', [
+                'candidate_token' => $this->candidateToken(),
+            ], ['X-Guest-Token' => $token])->assertSuccessful();
+        }
+
+        $this->postJson('/api/destinations/activate', [
+            'candidate_token' => $this->candidateToken(),
+        ], ['X-Guest-Token' => $tokens->last()])->assertTooManyRequests();
+    }
+
+    private function allowManyPerDay(): void
+    {
+        config()->set('experience.destination_activation.daily_actor_limit', 100);
+        config()->set('experience.destination_activation.daily_ip_limit', 100);
+        config()->set('experience.destination_activation.daily_global_limit', 100);
     }
 
     public function test_global_daily_limit_applies_across_different_guests(): void

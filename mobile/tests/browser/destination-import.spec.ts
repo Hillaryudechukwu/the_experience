@@ -111,3 +111,59 @@ test('a retryable failure queues a new import and persists its id', async ({ pag
     .toBe('import-2');
   await expect(page.getByText('Preparing Reykjavík')).toBeVisible();
 });
+
+const uncovered = {
+  name: 'Reykjavík',
+  display_name: 'Reykjavík, Iceland',
+  country: 'Iceland',
+  country_code: 'IS',
+  lat: 64.1466,
+  lng: -21.9426,
+  covered: false,
+  kind: 'destination_candidate',
+  source: 'nominatim',
+  coverage_status: 'discoverable',
+  candidate_token: 'candidate-1',
+  region: null,
+};
+
+async function tapPrepareAgainst(page: Page, status: number, body: unknown): Promise<string> {
+  await page.route('**/api/destinations**', async (route) => {
+    await route.fulfill({ json: { data: [], elsewhere: [uncovered] } });
+  });
+  await page.route('**/api/destinations/activate', async (route) => {
+    await route.fulfill({ status, json: body });
+  });
+
+  const alert = new Promise<string>((resolve) => {
+    page.once('dialog', async (dialog) => {
+      resolve(dialog.message());
+      await dialog.dismiss();
+    });
+  });
+
+  await page.goto('/onboarding/destination');
+  await page.getByPlaceholder('Search cities').fill('Reykjavik');
+  await page.getByRole('button', { name: 'Prepare Reykjavík, Iceland' }).first().click();
+
+  return alert;
+}
+
+test('the per-minute activation limit asks the traveller to wait a minute', async ({ page }) => {
+  const message = await tapPrepareAgainst(page, 429, { message: 'Too Many Attempts.' });
+
+  expect(message).toContain('Give it a moment');
+});
+
+/* The daily limits also answer 429, and last hours: "wait a minute" would
+   have the traveller retrying all afternoon. */
+test('the daily activation limit says how long the wait really is', async ({ page }) => {
+  const message = await tapPrepareAgainst(page, 429, {
+    message: 'Destination preparation has reached its current limit. Please try again later.',
+    retry_after_seconds: 5 * 3600,
+  });
+
+  expect(message).toContain('That is all for today');
+  expect(message).toContain('about 5 hours');
+  expect(message).not.toContain('Wait a minute');
+});

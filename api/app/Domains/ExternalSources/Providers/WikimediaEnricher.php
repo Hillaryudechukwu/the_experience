@@ -59,8 +59,11 @@ class WikimediaEnricher implements PlaceEnricher
          * rename or signature change turns every warm entry into an
          * unserialisation error rather than a miss.
          */
-        $key = 'wikimedia:v1:' . ($nameFallback
-            ? 'name:' . Str::slug($candidate->name)
+        /* v2: summaries now carry the article's coordinates, which the
+           name-fallback check needs. A v1 entry has none and would reject
+           every name-matched place until it expired. */
+        $key = 'wikimedia:v2:'.($nameFallback
+            ? 'name:'.Str::slug($candidate->name)
             : ($wikidata ?? $wikipedia));
         $payload = Cache::get($key);
 
@@ -143,7 +146,7 @@ class WikimediaEnricher implements PlaceEnricher
      */
     public function cityImage(string $name, ?string $country = null): ?array
     {
-        $key = 'wikimedia:city:v1:' . Str::slug($name . ' ' . ($country ?? ''));
+        $key = 'wikimedia:city:v1:'.Str::slug($name.' '.($country ?? ''));
         $payload = Cache::get($key);
 
         if (! is_array($payload)) {
@@ -231,7 +234,7 @@ class WikimediaEnricher implements PlaceEnricher
 
         return [
             'extract' => $extract,
-            'url' => $body['content_urls']['desktop']['page'] ?? "https://{$language}.wikipedia.org/wiki/" . rawurlencode($title),
+            'url' => $body['content_urls']['desktop']['page'] ?? "https://{$language}.wikipedia.org/wiki/".rawurlencode($title),
             'thumbnail' => $body['originalimage']['source'] ?? $body['thumbnail']['source'] ?? null,
             'wikidata' => $body['wikibase_item'] ?? null,
             'coordinates' => isset($body['coordinates']['lat'], $body['coordinates']['lon'])
@@ -259,7 +262,7 @@ class WikimediaEnricher implements PlaceEnricher
 
         $title = $response->json("entities.{$entityId}.sitelinks.enwiki.title");
 
-        return is_string($title) && $title !== '' ? 'en:' . $title : null;
+        return is_string($title) && $title !== '' ? 'en:'.$title : null;
     }
 
     private function wikidataImage(string $entityId): ?string
@@ -287,7 +290,7 @@ class WikimediaEnricher implements PlaceEnricher
             ->for($this->key())
             ->get('https://commons.wikimedia.org/w/api.php', [
                 'action' => 'query',
-                'titles' => 'File:' . $fileName,
+                'titles' => 'File:'.$fileName,
                 'prop' => 'imageinfo',
                 'iiprop' => 'url|extmetadata',
                 'iiurlwidth' => 1200,
@@ -319,7 +322,7 @@ class WikimediaEnricher implements PlaceEnricher
             'licence' => $licence,
             'licence_url' => $meta['LicenseUrl']['value'] ?? null,
             'creator' => $this->plainText($meta['Artist']['value'] ?? null),
-            'source_url' => $info['descriptionurl'] ?? 'https://commons.wikimedia.org/wiki/File:' . rawurlencode($fileName),
+            'source_url' => $info['descriptionurl'] ?? 'https://commons.wikimedia.org/wiki/File:'.rawurlencode($fileName),
         ];
     }
 

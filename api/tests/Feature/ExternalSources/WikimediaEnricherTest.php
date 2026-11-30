@@ -100,6 +100,23 @@ class WikimediaEnricherTest extends TestCase
         $this->assertNotNull($result);
     }
 
+    /** A summary cached before coordinates were stored must not block a correct name match. */
+    public function test_a_summary_cached_without_coordinates_is_refetched(): void
+    {
+        Cache::put('wikimedia:v1:name:tower-of-london', [
+            'summary' => ['extract' => 'Old.', 'url' => 'https://en.wikipedia.org/wiki/Tower_of_London', 'thumbnail' => null, 'wikidata' => null],
+            'image' => null, 'wikidata' => null, 'wikipedia' => 'Tower of London',
+        ], 3600);
+        Http::fake($this->happyPath());
+
+        $this->assertNotNull(app(WikimediaEnricher::class)->enrich(new PlaceCandidate(
+            provider: 'google_places',
+            providerId: 'ChIJtower',
+            name: 'Tower of London',
+            point: new GeoPoint(51.5081, -0.0759),
+        )));
+    }
+
     public function test_a_name_fallback_miss_is_cached_as_empty(): void
     {
         Http::fake(['*' => Http::response([], 404)]);
@@ -112,7 +129,7 @@ class WikimediaEnricherTest extends TestCase
         );
 
         $this->assertNull(app(WikimediaEnricher::class)->enrich($candidate));
-        $this->assertTrue(Cache::has('wikimedia:v1:name:unremarkable-bench'));
+        $this->assertTrue(Cache::has('wikimedia:v2:name:unremarkable-bench'));
     }
 
     public function test_it_finds_the_article_through_wikidata_when_osm_did_not_tag_one(): void
@@ -143,7 +160,7 @@ class WikimediaEnricherTest extends TestCase
         );
 
         $this->assertNull(app(WikimediaEnricher::class)->enrich($candidate));
-        $this->assertTrue(Cache::has('wikimedia:v1:Q1'));
+        $this->assertTrue(Cache::has('wikimedia:v2:Q1'));
     }
 
     public function test_a_transient_failure_is_not_cached_as_an_absence(): void
@@ -158,7 +175,7 @@ class WikimediaEnricherTest extends TestCase
         );
 
         $this->assertNull(app(WikimediaEnricher::class)->enrich($candidate));
-        $this->assertFalse(Cache::has('wikimedia:v1:Q2'));
+        $this->assertFalse(Cache::has('wikimedia:v2:Q2'));
     }
 
     private function candidate(): PlaceCandidate
