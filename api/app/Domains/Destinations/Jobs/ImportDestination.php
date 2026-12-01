@@ -115,8 +115,10 @@ class ImportDestination implements ShouldBeUnique, ShouldQueue
                     'experiences_published' => $evaluation['published'],
                     'experiences_pending_content' => $evaluation['pending_content'],
                     'error_code' => $evaluation['status'] === DestinationCoverageStatus::Failed ? 'insufficient_grounded_content' : null,
-                    'retryable' => $evaluation['status'] === DestinationCoverageStatus::Failed
-                        && $evaluation['pending_content'] > 0,
+                    /* Not retryable: the same sources give the same answer, so a
+                       retry only repeats the lookup. The city is kept out of
+                       search instead (see DestinationController). */
+                    'retryable' => false,
                     'finished_at' => now(),
                 ]);
                 $import->refresh();
