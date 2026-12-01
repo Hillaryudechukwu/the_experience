@@ -110,7 +110,11 @@ final class CountryEssentialsCatalog
      */
     private function languageBody(array $official, array $destinationLanguages): ?string
     {
-        $codes = $destinationLanguages !== [] ? $destinationLanguages : $official;
+        /* Prefer the country pack. Activation still seeds languages as ['en']
+           for every new city, which would otherwise publish an English-only
+           card for Reykjavík, Tokyo, and the rest. Destination languages are
+           used only when the pack has nothing listed. */
+        $codes = $official !== [] ? $official : $destinationLanguages;
 
         if ($codes === []) {
             return null;

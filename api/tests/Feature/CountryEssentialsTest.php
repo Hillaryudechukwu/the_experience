@@ -134,4 +134,25 @@ class CountryEssentialsTest extends TestCase
         $this->assertSame(0, $written);
         $this->assertSame(0, $destination->essentials()->count());
     }
+
+    public function test_language_card_uses_country_pack_not_activation_placeholder(): void
+    {
+        /* ActivateDestination still seeds languages as ['en']. The pack must
+           still publish Icelandic for IS, not an English-only card. */
+        $destination = $this->destination([
+            'slug' => 'reykjavik-essentials-test',
+            'name' => 'Reykjavik',
+            'country' => 'Iceland',
+            'country_code' => 'IS',
+            'currency' => 'ISK',
+            'languages' => ['en'],
+        ]);
+
+        app(EnsureCountryEssentials::class)->handle($destination);
+
+        $language = $destination->essentials()->where('category', 'language')->first();
+        $this->assertNotNull($language);
+        $this->assertStringContainsString('Icelandic', $language->body);
+        $this->assertStringNotContainsString('Widely used languages include English.', $language->body);
+    }
 }
