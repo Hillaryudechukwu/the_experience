@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domains\Destinations\Jobs;
 
 use App\Domains\Analytics\Actions\RecordBehaviouralEvent;
+use App\Domains\Destinations\Actions\EnsureCountryEssentials;
 use App\Domains\Destinations\Enums\DestinationCoverageStatus;
 use App\Domains\Destinations\Enums\DestinationImportStage;
 use App\Domains\Destinations\Enums\DestinationImportStatus;
@@ -49,6 +50,7 @@ class ImportDestination implements ShouldBeUnique, ShouldQueue
         DestinationCoverageStateMachine $coverage,
         DestinationReadinessEvaluator $readiness,
         RecordBehaviouralEvent $events,
+        EnsureCountryEssentials $essentials,
     ): void {
         $import = DestinationImport::with('destination')->findOrFail($this->importId);
 
@@ -56,7 +58,7 @@ class ImportDestination implements ShouldBeUnique, ShouldQueue
             return;
         }
 
-        Cache::lock("destination-import:{$import->destination_id}", $this->timeout + 30)->block(5, function () use ($import, $ingest, $coverage, $readiness, $events) {
+        Cache::lock("destination-import:{$import->destination_id}", $this->timeout + 30)->block(5, function () use ($import, $ingest, $coverage, $readiness, $events, $essentials) {
             $import->refresh();
 
             if (! $import->status->isActive()) {
@@ -99,6 +101,10 @@ class ImportDestination implements ShouldBeUnique, ShouldQueue
                 $evaluation = $readiness->evaluate($import->destination);
                 $coverage->transition($import->destination, $evaluation['status']);
                 $import->destination->update(['last_imported_at' => now()]);
+                /* Country pack only; skips destinations that already have
+                   editorial essentials. Runs even when place content is thin
+                   so the essentials screen still has sourced facts. */
+                $essentials->handle($import->destination);
 
                 $import->update([
                     'active_destination_id' => null,
