@@ -71,6 +71,14 @@ class DestinationImportController extends ApiController
 
     private function message(DestinationImport $import): string
     {
+        /* We found places but cannot yet source a description for enough of
+           them, which is a fact about the sources, not a fault in the app. */
+        if ($import->error_code === 'insufficient_grounded_content') {
+            $name = $import->destination?->name ?? 'this city';
+
+            return "We don't have enough sourced recommendations for {$name} yet, so we can't open it up. We'll add it when we do.";
+        }
+
         return match ($import->stage->value) {
             'queued' => 'Your destination is waiting to be prepared.',
             'discovering_places' => 'Finding places worth considering.',

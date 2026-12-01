@@ -7,7 +7,9 @@ namespace App\Http\Controllers\Api;
 use App\Domains\Analytics\Actions\RecordBehaviouralEvent;
 use App\Domains\Destinations\Actions\ActivateDestination;
 use App\Domains\Destinations\Actions\RecordDestinationDemand;
+use App\Domains\Destinations\Enums\DestinationCoverageStatus;
 use App\Domains\Destinations\Models\Destination;
+use App\Domains\Destinations\Models\DestinationImport;
 use App\Domains\Destinations\Services\DestinationActivationGate;
 use App\Domains\Destinations\Services\DestinationCandidateToken;
 use App\Domains\Destinations\ValueObjects\DestinationCandidate;
@@ -17,6 +19,7 @@ use App\Domains\Shared\ValueObjects\Actor;
 use App\Domains\Shared\ValueObjects\GeoPoint;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -41,7 +44,8 @@ class DestinationController extends ApiController
 
     public function index(Request $request): JsonResponse
     {
-        $query = Destination::query();
+        $unsupported = $this->unsupportedDestinations();
+        $query = Destination::query()->whereNotIn('id', $unsupported->pluck('id'));
 
         if ($term = $request->query('q')) {
             $like = '%'.mb_strtolower($term).'%';
@@ -90,7 +94,7 @@ class DestinationController extends ApiController
         $demandActor = $request->hasHeader('X-Guest-Token') || $request->user() !== null
             ? $this->actor($request)
             : new Actor(guestSessionId: 'anonymous:'.hash('sha256', (string) $request->ip()));
-        $elsewhere = $this->elsewhere($request, $destinations->count(), $demandActor);
+        $elsewhere = $this->elsewhere($request, $destinations->count(), $demandActor, $unsupported);
 
         $term = trim((string) $request->query('q'));
         /* Do not create an event under a guest identity the caller has not yet
@@ -135,6 +139,36 @@ class DestinationController extends ApiController
     }
 
     /**
+     * Cities whose last preparation found places but could not source enough
+     * of them to publish. They stay out of search until something changes the
+     * answer, because offering them again only leads back to the same failure.
+     *
+     * A city a later import got ready is no longer failed, so it reappears.
+     *
+     * @return Collection<int, Destination>
+     */
+    private function unsupportedDestinations(): Collection
+    {
+        $imports = (new DestinationImport)->getTable();
+        $destinations = (new Destination)->getTable();
+
+        return Destination::query()
+            ->select("{$destinations}.id", "{$destinations}.name", "{$destinations}.country")
+            ->where("{$destinations}.coverage_status", DestinationCoverageStatus::Failed->value)
+            ->whereExists(fn ($query) => $query->selectRaw('1')
+                ->from($imports)
+                ->whereColumn("{$imports}.destination_id", "{$destinations}.id")
+                ->where("{$imports}.error_code", 'insufficient_grounded_content'))
+            ->get();
+    }
+
+    /** Case-insensitive identity for a city, so "Onitsha" and "ONITSHA, Nigeria" agree. */
+    private function placeKey(?string $name, ?string $country): string
+    {
+        return mb_strtolower(trim((string) $name)).'|'.mb_strtolower(trim((string) $country));
+    }
+
+    /**
      * Cities we do not cover, found by geocoding what the traveller typed.
      *
      * Only when the catalogue came back empty: Nominatim's usage policy allows
@@ -144,7 +178,7 @@ class DestinationController extends ApiController
      *
      * @return list<array<string, mixed>>
      */
-    private function elsewhere(Request $request, int $covered, ?Actor $demandActor): array
+    private function elsewhere(Request $request, int $covered, ?Actor $demandActor, Collection $unsupported): array
     {
         $term = trim((string) $request->query('q'));
 
@@ -163,6 +197,10 @@ class DestinationController extends ApiController
             return [];
         }
 
+        $hidden = $unsupported
+            ->map(fn (Destination $d) => $this->placeKey($d->name, $d->country))
+            ->all();
+
         return collect($found)
             /* Somewhere you could go, not a street or a shop: Nominatim
                answers a vague query with whatever it can find, including
@@ -171,6 +209,10 @@ class DestinationController extends ApiController
                 && $row['country'] !== null
                 && $row['country_code'] !== null
                 && in_array($row['kind'] ?? '', self::TRAVELLABLE, true))
+            /* A city we already tried and could not source is not offered
+               again from the geocoder either, or it reappears as a new
+               candidate the traveller can tap into the same dead end. */
+            ->reject(fn (array $row) => in_array($this->placeKey($row['name'], $row['country']), $hidden, true))
             /* Nominatim returns the same city more than once — the settlement
                and the administrative area that shares its name — and three
                identical rows reads as a broken list. */
