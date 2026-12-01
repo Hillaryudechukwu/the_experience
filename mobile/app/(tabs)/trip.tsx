@@ -278,12 +278,16 @@ export default function TripScreen() {
 
       {itinerary?.days.map((day) => (
         <Gutter key={day.id} style={{ marginTop: space.lg }}>
-          <Row justify="space-between" align="flex-end" style={{ marginBottom: space.sm }}>
+          {/* Stacked, not beside the date: a free-day summary is a full
+              sentence and overflowed the right edge when it shared the row. */}
+          <View style={{ marginBottom: space.sm, gap: space.xs }}>
             <T variant="h2">{dayLabel(day.date, tz)}</T>
-            <T variant="caption" color={colors.text.tertiary}>
-              {day.summary}
-            </T>
-          </Row>
+            {day.summary ? (
+              <T variant="caption" color={colors.text.tertiary}>
+                {day.summary}
+              </T>
+            ) : null}
+          </View>
 
           <Card>
             <View style={{ padding: space.md }}>
