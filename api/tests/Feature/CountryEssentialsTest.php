@@ -135,6 +135,55 @@ class CountryEssentialsTest extends TestCase
         $this->assertSame(0, $destination->essentials()->count());
     }
 
+    public function test_currency_card_uses_pack_code_when_destination_fell_back_to_usd(): void
+    {
+        $destination = $this->destination([
+            'slug' => 'lyon-essentials-test',
+            'name' => 'Lyon',
+            'country' => 'France',
+            'country_code' => 'FR',
+            'currency' => 'USD',
+        ]);
+
+        app(EnsureCountryEssentials::class)->handle($destination);
+
+        $currency = $destination->essentials()->where('category', 'currency')->firstOrFail();
+        $this->assertStringStartsWith('Euro (EUR).', $currency->body);
+    }
+
+    public function test_english_speaking_country_has_no_english_caveat(): void
+    {
+        $destination = $this->destination([
+            'slug' => 'manchester-essentials-test',
+            'name' => 'Manchester',
+            'country' => 'United Kingdom',
+            'country_code' => 'GB',
+            'currency' => 'GBP',
+        ]);
+
+        app(EnsureCountryEssentials::class)->handle($destination);
+
+        $language = $destination->essentials()->where('category', 'language')->firstOrFail();
+        $this->assertSame('Widely used languages include English.', $language->body);
+    }
+
+    public function test_running_twice_writes_the_pack_once(): void
+    {
+        $destination = $this->destination([
+            'slug' => 'madrid-essentials-test',
+            'name' => 'Madrid',
+            'country' => 'Spain',
+            'country_code' => 'ES',
+            'currency' => 'EUR',
+        ]);
+
+        $first = app(EnsureCountryEssentials::class)->handle($destination);
+        $second = app(EnsureCountryEssentials::class)->handle($destination);
+
+        $this->assertSame(0, $second);
+        $this->assertSame($first, $destination->essentials()->count());
+    }
+
     public function test_language_card_uses_country_pack_not_activation_placeholder(): void
     {
         /* ActivateDestination still seeds languages as ['en']. The pack must

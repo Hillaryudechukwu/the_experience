@@ -42,14 +42,17 @@ final class CountryEssentialsCatalog
         $rows = [];
         $sortCategories = ['currency', 'emergency', 'transport', 'power', 'driving', 'language'];
 
-        $currencyName = $profile['currency_name'] ?? $currency;
+        /* The pack owns both name and code so the card can never read
+           "Euro (USD)" when the destination row fell back to a default. */
+        $currencyCode = $profile['currency_code'] ?? $currency;
+        $currencyName = $profile['currency_name'] ?? $currencyCode;
         $rows[] = [
             'category' => 'currency',
             'title' => 'Currency',
             'body' => sprintf(
                 '%s (%s). Card and contactless payment are common in cities; keep a little cash for small stalls and markets where cards are refused.',
                 $currencyName,
-                $currency,
+                $currencyCode,
             ),
             'source_name' => $profile['currency_source_name'],
             'source_url' => $profile['currency_source_url'],
@@ -135,7 +138,15 @@ final class CountryEssentialsCatalog
             default => implode(', ', array_slice($names, 0, -1)).' and '.$names[array_key_last($names)],
         };
 
-        return "Widely used languages include {$list}. English is often understood in tourist areas, but it is not guaranteed outside them.";
+        $sentence = "Widely used languages include {$list}.";
+
+        /* The English caveat only makes sense where English is not already
+           one of the listed languages. */
+        if (in_array('English', $names, true)) {
+            return $sentence;
+        }
+
+        return $sentence.' English is often understood in tourist areas, but it is not guaranteed outside them.';
     }
 
     private function languageName(string $code): ?string
@@ -205,6 +216,7 @@ final class CountryEssentialsCatalog
 
         return [
             'GB' => [
+                'currency_code' => 'GBP',
                 'currency_name' => 'Pound sterling',
                 'currency_source_name' => 'Bank of England',
                 'currency_source_url' => 'https://www.bankofengland.co.uk/banknotes',
@@ -222,6 +234,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['en'],
             ],
             'IE' => [
+                'currency_code' => 'EUR',
                 'currency_name' => 'Euro',
                 'currency_source_name' => 'European Central Bank',
                 'currency_source_url' => 'https://www.ecb.europa.eu/euro',
@@ -235,6 +248,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['en', 'ga'],
             ],
             'FR' => [
+                'currency_code' => 'EUR',
                 'currency_name' => 'Euro',
                 'currency_source_name' => 'European Central Bank',
                 'currency_source_url' => 'https://www.ecb.europa.eu/euro',
@@ -244,6 +258,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['fr'],
             ],
             'ES' => [
+                'currency_code' => 'EUR',
                 'currency_name' => 'Euro',
                 'currency_source_name' => 'European Central Bank',
                 'currency_source_url' => 'https://www.ecb.europa.eu/euro',
@@ -253,6 +268,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['es'],
             ],
             'PT' => [
+                'currency_code' => 'EUR',
                 'currency_name' => 'Euro',
                 'currency_source_name' => 'Banco de Portugal',
                 'currency_source_url' => 'https://www.bportugal.pt',
@@ -262,6 +278,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['pt'],
             ],
             'IT' => [
+                'currency_code' => 'EUR',
                 'currency_name' => 'Euro',
                 'currency_source_name' => 'European Central Bank',
                 'currency_source_url' => 'https://www.ecb.europa.eu/euro',
@@ -275,6 +292,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['it'],
             ],
             'DE' => [
+                'currency_code' => 'EUR',
                 'currency_name' => 'Euro',
                 'currency_source_name' => 'European Central Bank',
                 'currency_source_url' => 'https://www.ecb.europa.eu/euro',
@@ -284,6 +302,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['de'],
             ],
             'NL' => [
+                'currency_code' => 'EUR',
                 'currency_name' => 'Euro',
                 'currency_source_name' => 'European Central Bank',
                 'currency_source_url' => 'https://www.ecb.europa.eu/euro',
@@ -293,6 +312,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['nl'],
             ],
             'AT' => [
+                'currency_code' => 'EUR',
                 'currency_name' => 'Euro',
                 'currency_source_name' => 'European Central Bank',
                 'currency_source_url' => 'https://www.ecb.europa.eu/euro',
@@ -302,6 +322,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['de'],
             ],
             'GR' => [
+                'currency_code' => 'EUR',
                 'currency_name' => 'Euro',
                 'currency_source_name' => 'European Central Bank',
                 'currency_source_url' => 'https://www.ecb.europa.eu/euro',
@@ -311,6 +332,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['el'],
             ],
             'CZ' => [
+                'currency_code' => 'CZK',
                 'currency_name' => 'Czech koruna',
                 'currency_source_name' => 'Czech National Bank',
                 'currency_source_url' => 'https://www.cnb.cz/en/',
@@ -320,6 +342,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['cs'],
             ],
             'HU' => [
+                'currency_code' => 'HUF',
                 'currency_name' => 'Hungarian forint',
                 'currency_source_name' => 'Magyar Nemzeti Bank',
                 'currency_source_url' => 'https://www.mnb.hu/en',
@@ -329,6 +352,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['hu'],
             ],
             'IS' => [
+                'currency_code' => 'ISK',
                 'currency_name' => 'Icelandic króna',
                 'currency_source_name' => 'Central Bank of Iceland',
                 'currency_source_url' => 'https://www.cb.is/english/',
@@ -342,6 +366,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['is'],
             ],
             'TR' => [
+                'currency_code' => 'TRY',
                 'currency_name' => 'Turkish lira',
                 'currency_source_name' => 'Central Bank of the Republic of Türkiye',
                 'currency_source_url' => 'https://www.tcmb.gov.tr',
@@ -355,6 +380,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['tr'],
             ],
             'US' => [
+                'currency_code' => 'USD',
                 'currency_name' => 'US dollar',
                 'currency_source_name' => 'US Federal Reserve',
                 'currency_source_url' => 'https://www.federalreserve.gov',
@@ -372,6 +398,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['en'],
             ],
             'CA' => [
+                'currency_code' => 'CAD',
                 'currency_name' => 'Canadian dollar',
                 'currency_source_name' => 'Bank of Canada',
                 'currency_source_url' => 'https://www.bankofcanada.ca',
@@ -389,6 +416,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['en', 'fr'],
             ],
             'MX' => [
+                'currency_code' => 'MXN',
                 'currency_name' => 'Mexican peso',
                 'currency_source_name' => 'Banco de México',
                 'currency_source_url' => 'https://www.banxico.org.mx',
@@ -406,6 +434,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['es'],
             ],
             'BR' => [
+                'currency_code' => 'BRL',
                 'currency_name' => 'Brazilian real',
                 'currency_source_name' => 'Banco Central do Brasil',
                 'currency_source_url' => 'https://www.bcb.gov.br',
@@ -423,6 +452,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['pt'],
             ],
             'AR' => [
+                'currency_code' => 'ARS',
                 'currency_name' => 'Argentine peso',
                 'currency_source_name' => 'Banco Central de la República Argentina',
                 'currency_source_url' => 'https://www.bcra.gob.ar',
@@ -440,6 +470,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['es'],
             ],
             'JP' => [
+                'currency_code' => 'JPY',
                 'currency_name' => 'Japanese yen',
                 'currency_source_name' => 'Bank of Japan',
                 'currency_source_url' => 'https://www.boj.or.jp/en',
@@ -457,6 +488,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['ja'],
             ],
             'KR' => [
+                'currency_code' => 'KRW',
                 'currency_name' => 'South Korean won',
                 'currency_source_name' => 'Bank of Korea',
                 'currency_source_url' => 'https://www.bok.or.kr/eng',
@@ -474,6 +506,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['ko'],
             ],
             'CN' => [
+                'currency_code' => 'CNY',
                 'currency_name' => 'Chinese yuan',
                 'currency_source_name' => 'People\'s Bank of China',
                 'currency_source_url' => 'http://www.pbc.gov.cn',
@@ -491,6 +524,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['zh'],
             ],
             'HK' => [
+                'currency_code' => 'HKD',
                 'currency_name' => 'Hong Kong dollar',
                 'currency_source_name' => 'Hong Kong Monetary Authority',
                 'currency_source_url' => 'https://www.hkma.gov.hk',
@@ -508,6 +542,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['zh', 'en'],
             ],
             'SG' => [
+                'currency_code' => 'SGD',
                 'currency_name' => 'Singapore dollar',
                 'currency_source_name' => 'Monetary Authority of Singapore',
                 'currency_source_url' => 'https://www.mas.gov.sg',
@@ -525,6 +560,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['en', 'ms', 'zh', 'ta'],
             ],
             'TH' => [
+                'currency_code' => 'THB',
                 'currency_name' => 'Thai baht',
                 'currency_source_name' => 'Bank of Thailand',
                 'currency_source_url' => 'https://www.bot.or.th',
@@ -542,6 +578,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['th'],
             ],
             'AE' => [
+                'currency_code' => 'AED',
                 'currency_name' => 'UAE dirham',
                 'currency_source_name' => 'Central Bank of the UAE',
                 'currency_source_url' => 'https://www.centralbank.ae',
@@ -559,6 +596,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['ar', 'en'],
             ],
             'AU' => [
+                'currency_code' => 'AUD',
                 'currency_name' => 'Australian dollar',
                 'currency_source_name' => 'Reserve Bank of Australia',
                 'currency_source_url' => 'https://www.rba.gov.au',
@@ -576,6 +614,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['en'],
             ],
             'NZ' => [
+                'currency_code' => 'NZD',
                 'currency_name' => 'New Zealand dollar',
                 'currency_source_name' => 'Reserve Bank of New Zealand',
                 'currency_source_url' => 'https://www.rbnz.govt.nz',
@@ -593,6 +632,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['en'],
             ],
             'ZA' => [
+                'currency_code' => 'ZAR',
                 'currency_name' => 'South African rand',
                 'currency_source_name' => 'South African Reserve Bank',
                 'currency_source_url' => 'https://www.resbank.co.za',
@@ -610,6 +650,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['en', 'af'],
             ],
             'EG' => [
+                'currency_code' => 'EGP',
                 'currency_name' => 'Egyptian pound',
                 'currency_source_name' => 'Central Bank of Egypt',
                 'currency_source_url' => 'https://www.cbe.org.eg',
@@ -627,6 +668,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['ar'],
             ],
             'MA' => [
+                'currency_code' => 'MAD',
                 'currency_name' => 'Moroccan dirham',
                 'currency_source_name' => 'Bank Al-Maghrib',
                 'currency_source_url' => 'https://www.bkam.ma',
@@ -644,6 +686,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['ar', 'fr'],
             ],
             'NG' => [
+                'currency_code' => 'NGN',
                 'currency_name' => 'Nigerian naira',
                 'currency_source_name' => 'Central Bank of Nigeria',
                 'currency_source_url' => 'https://www.cbn.gov.ng',
@@ -661,6 +704,7 @@ final class CountryEssentialsCatalog
                 'languages' => ['en'],
             ],
             'IN' => [
+                'currency_code' => 'INR',
                 'currency_name' => 'Indian rupee',
                 'currency_source_name' => 'Reserve Bank of India',
                 'currency_source_url' => 'https://www.rbi.org.in',
