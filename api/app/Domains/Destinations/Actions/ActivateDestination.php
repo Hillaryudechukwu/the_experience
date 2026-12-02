@@ -75,8 +75,9 @@ class ActivateDestination
                 }
 
                 /* Country pack for shells and new activations; editorial cities
-                   already have rows and are left alone. */
-                $this->essentials->handle($destination);
+                   already have rows and are left alone. Never blocks the
+                   activation; the import job tries again. */
+                rescue(fn () => $this->essentials->handle($destination));
 
                 /* Usable with content → done. Usable but empty → fall through and
                    queue the same catalogue fill as discovery (Ready → Queued). */
