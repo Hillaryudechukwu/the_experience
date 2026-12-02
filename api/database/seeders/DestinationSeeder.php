@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Database\Seeders;
 
+use App\Domains\Destinations\Actions\EnsureCountryEssentials;
 use App\Domains\Destinations\Models\CityEssential;
 use App\Domains\Destinations\Models\Destination;
 use App\Domains\Destinations\Models\DestinationSignatureItem;
@@ -66,6 +67,10 @@ class DestinationSeeder extends Seeder
                     ['description' => $item[1], 'kind' => $item[2], 'sort' => $sort],
                 );
             }
+
+            /* Tourism shells ship with empty editorial essentials; the country
+               pack fills currency, emergency, power, driving and languages. */
+            app(EnsureCountryEssentials::class)->handle($destination);
         }
     }
 

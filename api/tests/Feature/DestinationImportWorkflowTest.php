@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Domains\Analytics\Actions\RecordBehaviouralEvent;
 use App\Domains\Analytics\Models\BehaviouralEvent;
+use App\Domains\Destinations\Actions\EnsureCountryEssentials;
 use App\Domains\Destinations\Enums\DestinationCoverageStatus;
 use App\Domains\Destinations\Enums\DestinationImportStage;
 use App\Domains\Destinations\Enums\DestinationImportStatus;
@@ -65,6 +66,7 @@ class DestinationImportWorkflowTest extends TestCase
             app(DestinationCoverageStateMachine::class),
             $readiness,
             app(RecordBehaviouralEvent::class),
+            app(EnsureCountryEssentials::class),
         );
 
         $import->refresh();

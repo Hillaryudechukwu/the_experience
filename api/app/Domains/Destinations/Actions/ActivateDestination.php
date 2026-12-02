@@ -27,6 +27,7 @@ class ActivateDestination
         private readonly DestinationMetadataResolver $metadata,
         private readonly DestinationCoverageStateMachine $coverage,
         private readonly PlaceDataProvider $places,
+        private readonly EnsureCountryEssentials $essentials,
     ) {}
 
     /** @return array{destination: Destination, import: ?DestinationImport, created: bool, import_created: bool} */
@@ -72,6 +73,10 @@ class ActivateDestination
                         'activated_at' => now(),
                     ]);
                 }
+
+                /* Country pack for shells and new activations; editorial cities
+                   already have rows and are left alone. */
+                $this->essentials->handle($destination);
 
                 /* Usable with content → done. Usable but empty → fall through and
                    queue the same catalogue fill as discovery (Ready → Queued). */

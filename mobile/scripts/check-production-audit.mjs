@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 
 /*
- * Expo SDK 57 has three unresolved upstream advisories in its production
+ * Expo SDK 57 has two unresolved upstream advisories in its production
  * dependency graph. They are accepted until the review date recorded in
  * docs/SECURITY_ACCEPTANCES.md. Pinning the exact advisory URLs makes this a
  * baseline, not an instruction to ignore every future high finding.
@@ -14,7 +14,6 @@ const reviewBy = '2027-01-31';
 const accepted = new Set([
   'https://github.com/advisories/GHSA-vcc3-ghjq-m6fr',
   'https://github.com/advisories/GHSA-qr28-fpjm-wq7f',
-  'https://github.com/advisories/GHSA-g3hv-75wg-m249',
 ]);
 
 const audit = spawnSync('npm', ['audit', '--omit=dev', '--json'], {

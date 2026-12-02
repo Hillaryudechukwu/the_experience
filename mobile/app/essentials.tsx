@@ -102,84 +102,100 @@ export default function Essentials() {
       </Gutter>
 
       <Gutter style={{ marginTop: space.md, gap: space.sm }}>
-        {data.city_essentials.map((item) => (
-          <Card key={item.category}>
+        {data.city_essentials.length === 0 ? (
+          <Card>
             <View style={{ padding: space.md, gap: space.xs }}>
-              <Row gap={space.xs}>
-                <View
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: radius.compact,
-                    backgroundColor: colors.background.sunken,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Icon name={CATEGORY_ICON[item.category] ?? 'info'} size={17} color={colors.text.secondary} />
-                </View>
-                <T variant="h3" style={{ flex: 1 }}>
-                  {item.title}
-                </T>
-              </Row>
-
+              <T variant="h3">Not ready for {data.name} yet</T>
               <T variant="body" color={colors.text.secondary}>
-                {item.body}
+                We only publish practical facts with a named source. This city does not have
+                sourced essentials yet — we will add them when we do.
               </T>
-
-              <Pressable disabled={!item.source.url} onPress={() => item.source.url && Linking.openURL(item.source.url)}>
-                <T variant="caption" color={item.source.url ? colors.action.primary : colors.text.tertiary}>
-                  {item.source.name} · checked {new Date(item.verified_at).toLocaleDateString()}
-                </T>
-              </Pressable>
             </View>
           </Card>
-        ))}
-      </Gutter>
-
-      <Gutter>
-        <SectionHeader title="Neighbourhoods" caption="Places worth an afternoon in their own right" />
-        <View style={{ gap: space.sm }}>
-          {data.neighbourhoods.map((area) => (
-            <Card key={area.id}>
-              <View style={{ padding: space.md, gap: 4 }}>
-                <Row justify="space-between">
-                  <T variant="h3">{area.name}</T>
-                  <T variant="caption" color={colors.text.tertiary}>
-                    {Math.round(area.ideal_duration_minutes / 60)}h
+        ) : (
+          data.city_essentials.map((item) => (
+            <Card key={item.category}>
+              <View style={{ padding: space.md, gap: space.xs }}>
+                <Row gap={space.xs}>
+                  <View
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: radius.compact,
+                      backgroundColor: colors.background.sunken,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Icon name={CATEGORY_ICON[item.category] ?? 'info'} size={17} color={colors.text.secondary} />
+                  </View>
+                  <T variant="h3" style={{ flex: 1 }}>
+                    {item.title}
                   </T>
                 </Row>
-                {area.character ? (
-                  <T variant="small" color={colors.text.secondary}>
-                    {area.character}
+
+                <T variant="body" color={colors.text.secondary}>
+                  {item.body}
+                </T>
+
+                <Pressable disabled={!item.source.url} onPress={() => item.source.url && Linking.openURL(item.source.url)}>
+                  <T variant="caption" color={item.source.url ? colors.action.primary : colors.text.tertiary}>
+                    {item.source.name} · checked {new Date(item.verified_at).toLocaleDateString()}
                   </T>
-                ) : null}
-                {area.best_for.length > 0 ? (
-                  <T variant="caption" color={colors.text.tertiary}>
-                    Best for {area.best_for.join(', ')}
-                  </T>
-                ) : null}
+                </Pressable>
               </View>
             </Card>
-          ))}
-        </View>
+          ))
+        )}
       </Gutter>
 
-      <Gutter>
-        <SectionHeader title={`Don't leave ${data.name} without`} />
-        <Card tone="warm">
-          <View style={{ padding: space.md, gap: space.md }}>
-            {data.dont_leave_without.map((item) => (
-              <View key={item.title} style={{ gap: 2 }}>
-                <T variant="bodyStrong">{item.title}</T>
-                <T variant="small" color={colors.text.secondary}>
-                  {item.description}
-                </T>
-              </View>
+      {data.neighbourhoods.length > 0 ? (
+        <Gutter>
+          <SectionHeader title="Neighbourhoods" caption="Places worth an afternoon in their own right" />
+          <View style={{ gap: space.sm }}>
+            {data.neighbourhoods.map((area) => (
+              <Card key={area.id}>
+                <View style={{ padding: space.md, gap: 4 }}>
+                  <Row justify="space-between">
+                    <T variant="h3">{area.name}</T>
+                    <T variant="caption" color={colors.text.tertiary}>
+                      {Math.round(area.ideal_duration_minutes / 60)}h
+                    </T>
+                  </Row>
+                  {area.character ? (
+                    <T variant="small" color={colors.text.secondary}>
+                      {area.character}
+                    </T>
+                  ) : null}
+                  {area.best_for.length > 0 ? (
+                    <T variant="caption" color={colors.text.tertiary}>
+                      Best for {area.best_for.join(', ')}
+                    </T>
+                  ) : null}
+                </View>
+              </Card>
             ))}
           </View>
-        </Card>
-      </Gutter>
+        </Gutter>
+      ) : null}
+
+      {data.dont_leave_without.length > 0 ? (
+        <Gutter>
+          <SectionHeader title={`Don't leave ${data.name} without`} />
+          <Card tone="warm">
+            <View style={{ padding: space.md, gap: space.md }}>
+              {data.dont_leave_without.map((item) => (
+                <View key={item.title} style={{ gap: 2 }}>
+                  <T variant="bodyStrong">{item.title}</T>
+                  <T variant="small" color={colors.text.secondary}>
+                    {item.description}
+                  </T>
+                </View>
+              ))}
+            </View>
+          </Card>
+        </Gutter>
+      ) : null}
     </Screen>
   );
 }

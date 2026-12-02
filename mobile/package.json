@@ -54,5 +54,8 @@
     "test:browser": "playwright test",
     "test:browser:ui": "playwright test --ui"
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "minimatch": "11.0.10"
+  }
 }
