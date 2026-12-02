@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Domains\Analytics\Models\BehaviouralEvent;
+use App\Domains\Destinations\Actions\EnsureCountryEssentials;
 use App\Domains\Destinations\Enums\DestinationCoverageStatus;
 use App\Domains\Destinations\Enums\DestinationImportStage;
 use App\Domains\Destinations\Enums\DestinationImportStatus;
@@ -50,6 +51,32 @@ class DestinationActivationTest extends TestCase
         $this->assertDatabaseCount('destination_imports', 1);
         Queue::assertPushed(ImportDestination::class, 1);
         $this->assertSame(1, BehaviouralEvent::where('type', 'destination_activation_requested')->count());
+    }
+
+    public function test_activation_writes_the_country_pack_after_commit(): void
+    {
+        $this->postJson('/api/destinations/activate', [
+            'candidate_token' => $this->candidateToken(),
+        ])->assertAccepted();
+
+        $destination = Destination::where('discovery_external_id', 'relation/12345')->firstOrFail();
+        $this->assertGreaterThan(0, $destination->essentials()->count());
+    }
+
+    public function test_an_essentials_failure_does_not_block_activation(): void
+    {
+        $essentials = \Mockery::mock(EnsureCountryEssentials::class);
+        $essentials->shouldReceive('handle')->once()->andThrow(new \RuntimeException('deadlock detected'));
+        $this->app->instance(EnsureCountryEssentials::class, $essentials);
+
+        $this->postJson('/api/destinations/activate', [
+            'candidate_token' => $this->candidateToken(),
+        ])->assertAccepted()
+            ->assertJsonPath('data.coverage_status', 'queued');
+
+        $this->assertDatabaseHas('destinations', ['discovery_external_id' => 'relation/12345']);
+        $this->assertDatabaseCount('destination_imports', 1);
+        Queue::assertPushed(ImportDestination::class, 1);
     }
 
     public function test_the_requesting_guest_can_resume_import_progress(): void

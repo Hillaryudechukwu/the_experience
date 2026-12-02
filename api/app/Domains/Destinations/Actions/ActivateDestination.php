@@ -36,7 +36,7 @@ class ActivateDestination
         $candidate = $this->tokens->verify($candidateToken);
         $identity = hash('sha256', $candidate->provider.'|'.$candidate->externalId);
 
-        return Cache::lock("destination-activation:{$identity}", 15)->block(5, function () use ($candidate, $actor) {
+        $result = Cache::lock("destination-activation:{$identity}", 15)->block(5, function () use ($candidate, $actor) {
             return DB::transaction(function () use ($candidate, $actor) {
                 $destination = Destination::query()
                     ->where('discovery_source', $candidate->provider)
@@ -74,11 +74,6 @@ class ActivateDestination
                     ]);
                 }
 
-                /* Country pack for shells and new activations; editorial cities
-                   already have rows and are left alone. Never blocks the
-                   activation; the import job tries again. */
-                rescue(fn () => $this->essentials->handle($destination));
-
                 /* Usable with content → done. Usable but empty → fall through and
                    queue the same catalogue fill as discovery (Ready → Queued). */
                 if ($destination->coverage_status->isUsable() && $this->hasPublishedExperiences($destination->id)) {
@@ -113,6 +108,17 @@ class ActivateDestination
                 return ['destination' => $destination->fresh(), 'import' => $import, 'created' => $created, 'import_created' => true];
             });
         });
+
+        /* Country pack for shells and new activations; editorial cities
+           already have rows and are left alone. Runs after the activation
+           commits, never inside it: a deadlock in a nested savepoint leaves
+           the Postgres transaction aborted even when rescued. A failure here
+           is reported and the city stays activated; a queued import, or
+           `destinations:backfill-country-essentials` when none is queued,
+           fills it later. */
+        rescue(fn () => $this->essentials->handle($result['destination']));
+
+        return $result;
     }
 
     private function uniqueSlug(string $name, string $countryCode): string
