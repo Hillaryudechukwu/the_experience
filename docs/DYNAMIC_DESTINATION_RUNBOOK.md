@@ -65,8 +65,12 @@ nothing better exists.
 | 3 | Google editorial summary, carried on the Places search result | +$5 per 1,000 nearby searches | Google Maps |
 | 4 | Foursquare description, only with `FOURSQUARE_API_KEY` | Premium field, billed per call; capped by `FOURSQUARE_DAILY_LIMIT` / `FOURSQUARE_MONTHLY_LIMIT` | Powered by Foursquare |
 
-Set `EXPERIENCE_ENRICHMENT_DRIVER=wikimedia` to go back to Wikipedia only, and
-`GOOGLE_PLACES_EDITORIAL_SUMMARY=false` to stop requesting Google's summary.
+Set `EXPERIENCE_ENRICHMENT_DRIVER=wikimedia` to go back to Wikipedia only.
+Google's summary (and its extra cost) is requested only while the driver is
+`layered` with `google` in its sources, so switching the driver is the only
+step needed to start or stop paying for it. Set
+`GOOGLE_PLACES_EDITORIAL_SUMMARY=false` to stay in the cheaper tier even under
+`layered`.
 After enabling a source, run `php artisan destinations:retry-enrichment` to fill
 places that were waiting on content.
 

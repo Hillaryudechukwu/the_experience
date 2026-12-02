@@ -92,9 +92,17 @@ class GooglePlacesProvider implements PlaceDataProvider
         return $this->wantsEditorialSummary() ? self::FIELDS.','.self::EDITORIAL_FIELD : self::FIELDS;
     }
 
+    /**
+     * Ask for (and pay for) the summary only when something will read it:
+     * the layered enricher with Google among its sources. Under the
+     * Wikipedia-only driver it would cost $5 per 1,000 searches for nothing.
+     * The switch stays as a way to opt out even when the chain would use it.
+     */
     private function wantsEditorialSummary(): bool
     {
-        return (bool) config('experience.place_data.google.editorial_summary', true);
+        return (bool) config('experience.place_data.google.editorial_summary', true)
+            && config('experience.enrichment.driver') === 'layered'
+            && in_array('google', (array) config('experience.enrichment.sources', []), true);
     }
 
     public function searchNearby(GeoPoint $centre, int $radiusMetres, array $kinds = [], int $limit = 60): Collection

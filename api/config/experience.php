@@ -460,7 +460,10 @@ return [
                is request coalescing rather than a content cache. */
             'cache_seconds' => 900,
             /* Ask Google for its editorial summary. Used as grounded text by
-               the layered enricher; costs $5 more per 1,000 nearby searches. */
+               the layered enricher; costs $5 more per 1,000 nearby searches.
+               Requested only while enrichment.driver is "layered" with
+               "google" in its sources, so the Wikipedia-only driver never
+               pays for it. Set false to opt out even then. */
             'editorial_summary' => (bool) env('GOOGLE_PLACES_EDITORIAL_SUMMARY', true),
         ],
     ],
