@@ -43,6 +43,9 @@ class WikivoyageEnricher implements PlaceEnricher
 
     private const MAX_SUMMARY_CHARS = 600;
 
+    /** Listing types whose names are often shared by several branches. */
+    private const CHAIN_PRONE_TYPES = ['eat', 'drink', 'buy', 'sleep'];
+
     public function __construct(
         private readonly OutboundHttp $http,
         private readonly WikivoyageListingParser $parser,
@@ -121,9 +124,15 @@ class WikivoyageEnricher implements PlaceEnricher
         }
 
         if ($match === PlaceNameMatcher::EXACT) {
-            /* Without coordinates the listing sits in an article that geosearch
-               already placed near this point, which is as much as we can check. */
-            return ($distance === null || $distance <= self::EXACT_MAX_METRES) ? 1.0 + ($distance ?? 0) / 10000 : null;
+            if ($distance === null) {
+                /* Without coordinates the listing sits in an article that
+                   geosearch placed within 10 km, which is enough for a
+                   landmark. Shops, restaurants and hotels are too often
+                   chains ("KFC", "Shoprite") for a name to say which branch. */
+                return in_array($listing['type'] ?? null, self::CHAIN_PRONE_TYPES, true) ? null : 1.0;
+            }
+
+            return $distance <= self::EXACT_MAX_METRES ? 1.0 + $distance / 10000 : null;
         }
 
         if ($match === PlaceNameMatcher::PARTIAL && $distance !== null && $distance <= self::PARTIAL_MAX_METRES) {
@@ -264,8 +273,13 @@ class WikivoyageEnricher implements PlaceEnricher
         $cut = mb_substr($text, 0, self::MAX_SUMMARY_CHARS);
         $sentence = mb_strrpos($cut, '. ');
 
-        return $sentence !== false && $sentence > 120
-            ? mb_substr($cut, 0, $sentence + 1)
-            : rtrim(mb_substr($cut, 0, (int) mb_strrpos($cut, ' ')), ',;:').'…';
+        if ($sentence !== false && $sentence > 120) {
+            return mb_substr($cut, 0, $sentence + 1);
+        }
+
+        /* No space at all (a pasted URL, say): cut mid-word rather than to nothing. */
+        $word = mb_strrpos($cut, ' ');
+
+        return rtrim($word === false ? $cut : mb_substr($cut, 0, $word), ',;:').'…';
     }
 }

@@ -98,6 +98,27 @@ class WikivoyageEnricherTest extends TestCase
         $this->assertNotNull(app(WikivoyageEnricher::class)->enrich($this->candidate('National Theatre', 6.4764, 3.3694)));
     }
 
+    public function test_a_chain_listing_without_coordinates_is_not_trusted_on_name_alone(): void
+    {
+        Http::fake($this->wikivoyage(
+            '* {{eat | name=Chicken Republic | content=Fast-food chain with fried chicken and jollof rice.}}'
+            .' * {{see | name=Tafawa Balewa Square | content=Large ceremonial square built for independence parades.}}',
+        ));
+        $enricher = app(WikivoyageEnricher::class);
+
+        $this->assertNull($enricher->enrich($this->candidate('Chicken Republic', 6.4764, 3.3694)));
+        $this->assertNotNull($enricher->enrich($this->candidate('Tafawa Balewa Square', 6.4764, 3.3694)));
+    }
+
+    public function test_a_long_description_without_spaces_is_cut_rather_than_emptied(): void
+    {
+        Http::fake($this->wikivoyage('* {{see | name=Long Place | content='.str_repeat('x', 700).'}}'));
+
+        $summary = app(WikivoyageEnricher::class)->enrich($this->candidate('Long Place', 6.4764, 3.3694))->summary;
+
+        $this->assertSame(str_repeat('x', 600).'…', $summary);
+    }
+
     private function candidate(string $name, float $lat, float $lng, array $refs = []): PlaceCandidate
     {
         return new PlaceCandidate(
@@ -110,9 +131,9 @@ class WikivoyageEnricherTest extends TestCase
     }
 
     /** @return array<string,mixed> */
-    private function wikivoyage(): array
+    private function wikivoyage(?string $wikitext = null): array
     {
-        $wikitext = <<<'WIKI'
+        $wikitext ??= <<<'WIKI'
 {{pagebanner|Lagos.jpg}}
 * {{see | name=Jaekel House | lat=6.48903 | long=3.37805 | content=Historical house and Nigerian railway museum, open most days.}}
 * {{see | name=National Theatre | lat=6.476389 | long=3.369444 | wikidata=Q6970499 | content=Located on the mainland at Iganmu. Built in 1977 as the principal forum for the International Festival of Black Arts and Culture.}}

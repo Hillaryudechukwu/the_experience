@@ -102,6 +102,10 @@ class FoursquareEnricher implements PlaceEnricher
             ->for($this->key(), 20, 'application/json')
             ->withToken((string) config('experience.enrichment.foursquare.api_key'))
             ->withHeaders(['X-Places-Api-Version' => self::API_VERSION])
+            /* One reservation, one attempt. A retry could be billed without
+               being counted; a failure is not cached, so the next import
+               asks again under a fresh reservation. */
+            ->retry(1, 0, throw: false)
             ->get(self::BASE.'/places/search', [
                 'query' => $candidate->name,
                 'll' => $candidate->point->lat.','.$candidate->point->lng,
@@ -140,7 +144,14 @@ class FoursquareEnricher implements PlaceEnricher
         return $best === null ? null : ['id' => $best['id'], 'description' => $best['description']];
     }
 
-    /** Spend one call from today's and this month's allowance, or refuse. */
+    /**
+     * Spend one call from today's and this month's allowance, or refuse.
+     *
+     * Increment first and check the value that comes back: increment is
+     * atomic, so parallel import workers cannot all read "199" and all go
+     * ahead. A refused reservation is handed back so it does not eat into
+     * the allowance.
+     */
     private function reserveCall(): bool
     {
         $limits = [
@@ -148,16 +159,20 @@ class FoursquareEnricher implements PlaceEnricher
             'foursquare:calls:'.now()->format('Y-m') => [(int) config('experience.enrichment.foursquare.monthly_limit', 3000), 3024000],
         ];
 
-        foreach ($limits as $key => [$limit]) {
-            Cache::add($key, 0, $limits[$key][1]);
+        $taken = [];
 
-            if ((int) Cache::get($key, 0) >= $limit) {
+        foreach ($limits as $key => [$limit, $ttl]) {
+            Cache::add($key, 0, $ttl);
+
+            $taken[] = $key;
+
+            if ((int) Cache::increment($key) > $limit) {
+                foreach ($taken as $spent) {
+                    Cache::decrement($spent);
+                }
+
                 return false;
             }
-        }
-
-        foreach (array_keys($limits) as $key) {
-            Cache::increment($key);
         }
 
         return true;

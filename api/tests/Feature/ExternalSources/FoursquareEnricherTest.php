@@ -81,6 +81,29 @@ class FoursquareEnricherTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_a_refused_call_does_not_eat_into_the_monthly_allowance(): void
+    {
+        config(['experience.enrichment.foursquare.daily_limit' => 1]);
+        Http::fake(['places-api.foursquare.com/*' => Http::response(['results' => []])]);
+        $enricher = app(FoursquareEnricher::class);
+
+        $enricher->enrich($this->candidate());
+        $enricher->enrich($this->candidate('Another Place', 6.50, 3.40));
+        $enricher->enrich($this->candidate('Third Place', 6.51, 3.41));
+
+        $this->assertSame(1, (int) Cache::get('foursquare:calls:'.now()->format('Y-m')));
+        $this->assertSame(1, (int) Cache::get('foursquare:calls:'.now()->format('Y-m-d')));
+    }
+
+    public function test_a_server_error_is_not_retried_on_one_reservation(): void
+    {
+        Http::fake(['places-api.foursquare.com/*' => Http::response('unavailable', 503)]);
+
+        $this->assertNull(app(FoursquareEnricher::class)->enrich($this->candidate()));
+
+        Http::assertSentCount(1);
+    }
+
     public function test_an_api_failure_returns_null_and_is_not_cached(): void
     {
         Http::fake(['places-api.foursquare.com/*' => Http::sequence()
