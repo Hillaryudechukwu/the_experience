@@ -128,7 +128,7 @@ class WikimediaEnricher implements PlaceEnricher
             imageLicenceUrl: $image['licence_url'] ?? null,
             imageCreator: $image['creator'] ?? null,
             imageSourceUrl: $image['source_url'] ?? null,
-            meta: ['wikidata' => $wikidata, 'wikipedia' => $wikipedia],
+            meta: ['source' => 'wikimedia', 'wikidata' => $wikidata, 'wikipedia' => $wikipedia],
         );
     }
 

@@ -8,6 +8,7 @@ use App\Domains\ExternalSources\Contracts\PlaceDataProvider;
 use App\Domains\ExternalSources\Providers\GooglePlacesProvider;
 use App\Domains\ExternalSources\Providers\OverpassPlaceProvider;
 use App\Domains\Shared\ValueObjects\GeoPoint;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -87,7 +88,7 @@ class GooglePlacesProviderTest extends TestCase
         Http::fake(['*' => Http::response($this->fixture())]);
 
         $seenKey = null;
-        \Illuminate\Support\Facades\Cache::shouldReceive('remember')
+        Cache::shouldReceive('remember')
             ->once()
             ->withArgs(function (string $key, $ttl, $callback) use (&$seenKey) {
                 $seenKey = $key;
@@ -105,6 +106,35 @@ class GooglePlacesProviderTest extends TestCase
             "prefixed cache key is too long for MySQL cache.key: {$seenKey}",
         );
         $this->assertStringNotContainsString('museum,art_gallery', (string) $seenKey);
+    }
+
+    public function test_it_asks_for_and_carries_the_editorial_summary(): void
+    {
+        config(['experience.place_data.google.api_key' => 'test-key']);
+        $fixture = $this->fixture();
+        $fixture['places'][0]['editorialSummary'] = ['text' => '  Historic castle on the Thames.  ', 'languageCode' => 'en'];
+        Http::fake(['*' => Http::response($fixture)]);
+
+        $candidate = app(GooglePlacesProvider::class)
+            ->searchNearby(new GeoPoint(51.5081, -0.0759), 2000, ['historic'], 10)
+            ->first();
+
+        $this->assertSame('Historic castle on the Thames.', $candidate->editorialSummary);
+        $this->assertSame('Historic castle on the Thames.', $candidate->toArray()['editorial_summary']);
+        Http::assertSent(fn ($request) => str_contains($request->header('X-Goog-FieldMask')[0] ?? '', 'places.editorialSummary'));
+    }
+
+    public function test_the_editorial_summary_can_be_switched_off_to_stay_in_the_cheaper_tier(): void
+    {
+        config([
+            'experience.place_data.google.api_key' => 'test-key',
+            'experience.place_data.google.editorial_summary' => false,
+        ]);
+        Http::fake(['*' => Http::response($this->fixture())]);
+
+        app(GooglePlacesProvider::class)->searchNearby(new GeoPoint(51.5081, -0.0759), 2000, ['historic'], 10);
+
+        Http::assertSent(fn ($request) => ! str_contains($request->header('X-Goog-FieldMask')[0] ?? '', 'editorialSummary'));
     }
 
     private function fixture(): array

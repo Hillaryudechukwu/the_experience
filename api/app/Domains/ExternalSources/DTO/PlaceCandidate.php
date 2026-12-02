@@ -17,8 +17,8 @@ final readonly class PlaceCandidate
 {
     /**
      * @param  array<string,string>  $externalRefs  e.g. ['wikidata' => 'Q62378']
-     * @param  array<string,mixed>   $accessibility
-     * @param  list<string>          $categories
+     * @param  array<string,mixed>  $accessibility
+     * @param  list<string>  $categories
      */
     public function __construct(
         public string $provider,
@@ -37,6 +37,8 @@ final readonly class PlaceCandidate
         public array $externalRefs = [],
         public array $categories = [],
         public array $raw = [],
+        /** The provider's own short description, where it supplies one (Google's editorial summary). */
+        public ?string $editorialSummary = null,
     ) {}
 
     public function normalisedName(): string
@@ -69,6 +71,7 @@ final readonly class PlaceCandidate
             'accessibility' => $this->accessibility,
             'external_refs' => $this->externalRefs,
             'categories' => $this->categories,
+            'editorial_summary' => $this->editorialSummary,
         ];
     }
 }

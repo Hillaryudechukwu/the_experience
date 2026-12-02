@@ -57,6 +57,9 @@
             money against a live billing account.
         -->
         <env name="GOOGLE_PLACES_API_KEY" value="" force="true"/>
+        <env name="FOURSQUARE_API_KEY" value="" force="true"/>
+        <!-- Tests that exercise the layered chain opt in; the rest must not reach Wikivoyage. -->
+        <env name="EXPERIENCE_ENRICHMENT_DRIVER" value="wikimedia" force="true"/>
         <env name="VIATOR_API_KEY" value="" force="true"/>
         <env name="GETYOURGUIDE_API_KEY" value="" force="true"/>
         <env name="TIQETS_API_KEY" value="" force="true"/>

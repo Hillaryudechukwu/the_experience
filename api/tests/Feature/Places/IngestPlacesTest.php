@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Places;
 
-use App\Domains\ExternalSources\Models\ExternalEntity;
-use App\Domains\ExternalSources\Models\ProviderSyncFailure;
 use App\Domains\Experiences\Models\Experience;
+use App\Domains\ExternalSources\Contracts\PlaceEnricher;
+use App\Domains\ExternalSources\Models\ProviderSyncFailure;
+use App\Domains\ExternalSources\Providers\OverpassPlaceProvider;
+use App\Domains\Places\Actions\IngestPlaces;
 use App\Domains\Places\Models\Place;
+use App\Domains\Places\Services\ExperienceDraftFactory;
+use App\Domains\Places\Services\PlaceResolver;
 use Database\Seeders\CategorySeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
@@ -166,15 +170,51 @@ class IngestPlacesTest extends TestCase
         $this->assertSame('completed_with_failures', $result['run']->status);
     }
 
+    public function test_a_place_wikipedia_has_never_heard_of_is_published_from_wikivoyage(): void
+    {
+        config(['experience.enrichment.driver' => 'layered']);
+        app()->forgetInstance(PlaceEnricher::class);
+
+        Http::fake([
+            'overpass-api.de/*' => Http::response(['elements' => [[
+                'type' => 'node', 'id' => 4242, 'lat' => 51.5083, 'lon' => -0.0757,
+                'tags' => ['name' => 'Old Customs House', 'historic' => 'memorial'],
+            ]]]),
+            '*.wikipedia.org/*' => Http::response([], 404),
+            'www.wikidata.org/*' => Http::response([], 404),
+            'en.wikivoyage.org/*' => function ($request) {
+                if (($request['list'] ?? null) === 'geosearch') {
+                    return Http::response(['query' => ['geosearch' => [['ns' => 0, 'title' => 'Tower Hill', 'dist' => 300]]]]);
+                }
+
+                return Http::response(['query' => ['pages' => [[
+                    'title' => 'Tower Hill',
+                    'revisions' => [['slots' => ['main' => ['content' => '* {{see | name=Old Customs House | lat=51.5084 | long=-0.0756 | content=Nineteenth-century customs hall by the river, now a small local museum with a garden.}}']]]],
+                ]]]]);
+            },
+        ]);
+
+        $result = $this->artisanIngest($this->destination());
+
+        $this->assertSame(1, $result['created']);
+
+        $experience = Experience::whereHas('place', fn ($q) => $q->where('name', 'Old Customs House'))->firstOrFail();
+        $this->assertSame('published', $experience->status);
+        $this->assertStringContainsString('customs hall', $experience->why_it_matters);
+        $this->assertSame('Wikivoyage (CC BY-SA 3.0)', $experience->content_source_name);
+        $this->assertSame('https://en.wikivoyage.org/wiki/Tower_Hill', $experience->content_source_url);
+        $this->assertSame('osm+wikivoyage', $experience->data_source);
+    }
+
     private function artisanIngest($destination): array
     {
         /* Explicit: this exercises the OpenStreetMap adapter, whatever the
            environment happens to have configured as the default. */
-        $action = new \App\Domains\Places\Actions\IngestPlaces(
-            app(\App\Domains\ExternalSources\Providers\OverpassPlaceProvider::class),
-            app(\App\Domains\Places\Services\PlaceResolver::class),
-            app(\App\Domains\Places\Services\ExperienceDraftFactory::class),
-            app(\App\Domains\ExternalSources\Contracts\PlaceEnricher::class),
+        $action = new IngestPlaces(
+            app(OverpassPlaceProvider::class),
+            app(PlaceResolver::class),
+            app(ExperienceDraftFactory::class),
+            app(PlaceEnricher::class),
         );
 
         /* Wide enough to reach the fixture coordinates from the test city centre. */

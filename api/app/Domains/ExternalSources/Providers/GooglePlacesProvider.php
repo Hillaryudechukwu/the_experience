@@ -41,6 +41,13 @@ class GooglePlacesProvider implements PlaceDataProvider
         .'places.websiteUri,places.internationalPhoneNumber,places.accessibilityOptions';
 
     /**
+     * Google's own one-line description of a place. It moves a nearby search
+     * from the Enterprise SKU to Enterprise + Atmosphere ($35 -> $40 per 1,000
+     * requests), so it is behind a switch rather than hard-wired.
+     */
+    private const EDITORIAL_FIELD = 'places.editorialSummary';
+
+    /**
      * Our kind vocabulary mapped onto Google's place types.
      *
      * Order matters: a place is usually tagged with several types, and
@@ -80,6 +87,16 @@ class GooglePlacesProvider implements PlaceDataProvider
         return 'Place data © Google';
     }
 
+    private function fields(): string
+    {
+        return $this->wantsEditorialSummary() ? self::FIELDS.','.self::EDITORIAL_FIELD : self::FIELDS;
+    }
+
+    private function wantsEditorialSummary(): bool
+    {
+        return (bool) config('experience.place_data.google.editorial_summary', true);
+    }
+
     public function searchNearby(GeoPoint $centre, int $radiusMetres, array $kinds = [], int $limit = 60): Collection
     {
         $types = $this->includedTypes($kinds);
@@ -92,7 +109,8 @@ class GooglePlacesProvider implements PlaceDataProvider
                 $centre->lat,
                 $centre->lng,
                 $radiusMetres,
-                hash('sha256', implode(',', $types)),
+                /* The field mask is part of the request, so it is part of the key. */
+                hash('sha256', implode(',', $types).'|'.$this->fields()),
             ),
             (int) config('experience.place_data.google.cache_seconds', 900),
             function () use ($centre, $radiusMetres, $types, $limit) {
@@ -100,7 +118,7 @@ class GooglePlacesProvider implements PlaceDataProvider
                     ->for($this->key())
                     ->withHeaders([
                         'X-Goog-Api-Key' => (string) config('experience.place_data.google.api_key'),
-                        'X-Goog-FieldMask' => self::FIELDS,
+                        'X-Goog-FieldMask' => $this->fields(),
                     ])
                     ->post(self::BASE.'/places:searchNearby', [
                         'includedTypes' => $types,
@@ -181,7 +199,7 @@ class GooglePlacesProvider implements PlaceDataProvider
             ->for($this->key())
             ->withHeaders([
                 'X-Goog-Api-Key' => (string) config('experience.place_data.google.api_key'),
-                'X-Goog-FieldMask' => str_replace('places.', '', self::FIELDS),
+                'X-Goog-FieldMask' => str_replace('places.', '', $this->fields()),
             ])
             ->get(self::BASE.'/places/'.$providerId);
 
@@ -364,7 +382,16 @@ class GooglePlacesProvider implements PlaceDataProvider
             externalRefs: [],
             categories: array_map(fn (string $t) => "google:{$t}", $place['types'] ?? []),
             raw: [],
+            editorialSummary: $this->editorialSummary($place),
         );
+    }
+
+    /** @param array<string,mixed> $place */
+    private function editorialSummary(array $place): ?string
+    {
+        $text = $place['editorialSummary']['text'] ?? null;
+
+        return is_string($text) && trim($text) !== '' ? trim($text) : null;
     }
 
     private function kind(array $types): string

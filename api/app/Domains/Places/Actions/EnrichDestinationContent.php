@@ -92,6 +92,7 @@ class EnrichDestinationContent
             phone: $metadata['phone'] ?? $place->phone,
             externalRefs: (array) ($metadata['external_refs'] ?? []),
             categories: (array) ($metadata['categories'] ?? []),
+            editorialSummary: $metadata['editorial_summary'] ?? null,
         );
     }
 }

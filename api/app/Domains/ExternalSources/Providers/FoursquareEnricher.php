@@ -1,0 +1,165 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Domains\ExternalSources\Providers;
+
+use App\Domains\ExternalSources\Contracts\PlaceEnricher;
+use App\Domains\ExternalSources\DTO\PlaceCandidate;
+use App\Domains\ExternalSources\DTO\PlaceEnrichment;
+use App\Domains\ExternalSources\Services\OutboundHttp;
+use App\Domains\ExternalSources\Support\PlaceNameMatcher;
+use App\Domains\Shared\ValueObjects\GeoPoint;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
+/**
+ * Foursquare's venue description, as a last resort.
+ *
+ * Wikipedia, Wikivoyage and Google come first because they are free or already
+ * paid for. Foursquare's description is a Premium field that is billed per
+ * call, so this is only reached for a place nothing else could describe, and
+ * it is capped per day and per month so a runaway import cannot run up a bill.
+ *
+ * Nothing happens without an API key.
+ *
+ * Foursquare requires "Powered by Foursquare" wherever its data is shown; the
+ * source name carries that wording to the "Where this came from" panel.
+ */
+class FoursquareEnricher implements PlaceEnricher
+{
+    private const BASE = 'https://places-api.foursquare.com';
+
+    private const API_VERSION = '2025-06-17';
+
+    /** How far from our coordinates the matching venue may sit. */
+    private const MAX_METRES = 300;
+
+    public function __construct(
+        private readonly OutboundHttp $http,
+        private readonly PlaceNameMatcher $names,
+    ) {}
+
+    public function key(): string
+    {
+        return 'foursquare';
+    }
+
+    public function isConfigured(): bool
+    {
+        return (string) config('experience.enrichment.foursquare.api_key') !== '';
+    }
+
+    public function enrich(PlaceCandidate $candidate): ?PlaceEnrichment
+    {
+        if (! $this->isConfigured() || trim($candidate->name) === '') {
+            return null;
+        }
+
+        /* Cached either way: "Foursquare has no description for this place" is
+           a billed answer, and asking again tomorrow would bill it again. */
+        $cacheKey = sprintf(
+            'foursquare:v1:%s',
+            md5($candidate->normalisedName().sprintf('|%.3f|%.3f', $candidate->point->lat, $candidate->point->lng)),
+        );
+        $payload = Cache::get($cacheKey);
+
+        if (! is_array($payload)) {
+            if (! $this->reserveCall()) {
+                Log::warning('enrichment.foursquare_budget_exhausted');
+
+                return null;
+            }
+
+            try {
+                $payload = $this->lookup($candidate) ?? ['empty' => true];
+            } catch (Throwable $e) {
+                Log::info('enrichment.foursquare_unavailable', ['message' => $e->getMessage()]);
+
+                return null;
+            }
+
+            Cache::put($cacheKey, $payload, (int) config('experience.enrichment.foursquare.cache_seconds', 604800));
+        }
+
+        if ($payload['empty'] ?? false) {
+            return null;
+        }
+
+        return new PlaceEnrichment(
+            summary: $payload['description'],
+            sourceName: 'Powered by Foursquare',
+            sourceUrl: 'https://foursquare.com/v/'.rawurlencode($payload['id']),
+            meta: ['source' => 'foursquare', 'foursquare_id' => $payload['id']],
+        );
+    }
+
+    /** @return array{id:string,description:string}|null */
+    private function lookup(PlaceCandidate $candidate): ?array
+    {
+        $response = $this->http
+            ->for($this->key(), 20, 'application/json')
+            ->withToken((string) config('experience.enrichment.foursquare.api_key'))
+            ->withHeaders(['X-Places-Api-Version' => self::API_VERSION])
+            ->get(self::BASE.'/places/search', [
+                'query' => $candidate->name,
+                'll' => $candidate->point->lat.','.$candidate->point->lng,
+                'radius' => self::MAX_METRES,
+                'limit' => 5,
+                'fields' => 'fsq_place_id,name,latitude,longitude,description',
+            ]);
+
+        if ($response->failed()) {
+            throw new \RuntimeException("Foursquare returned {$response->status()}.");
+        }
+
+        $best = null;
+
+        foreach ($response->json('results') ?? [] as $venue) {
+            $description = trim((string) ($venue['description'] ?? ''));
+            $id = $venue['fsq_place_id'] ?? null;
+            $lat = $venue['latitude'] ?? null;
+            $lng = $venue['longitude'] ?? null;
+
+            if ($description === '' || ! is_string($id) || $lat === null || $lng === null) {
+                continue;
+            }
+
+            if ($this->names->compare($candidate->name, (string) ($venue['name'] ?? '')) === PlaceNameMatcher::NONE) {
+                continue;
+            }
+
+            $distance = $candidate->point->distanceTo(new GeoPoint((float) $lat, (float) $lng));
+
+            if ($distance <= self::MAX_METRES && ($best === null || $distance < $best['distance'])) {
+                $best = ['id' => $id, 'description' => $description, 'distance' => $distance];
+            }
+        }
+
+        return $best === null ? null : ['id' => $best['id'], 'description' => $best['description']];
+    }
+
+    /** Spend one call from today's and this month's allowance, or refuse. */
+    private function reserveCall(): bool
+    {
+        $limits = [
+            'foursquare:calls:'.now()->format('Y-m-d') => [(int) config('experience.enrichment.foursquare.daily_limit', 200), 172800],
+            'foursquare:calls:'.now()->format('Y-m') => [(int) config('experience.enrichment.foursquare.monthly_limit', 3000), 3024000],
+        ];
+
+        foreach ($limits as $key => [$limit]) {
+            Cache::add($key, 0, $limits[$key][1]);
+
+            if ((int) Cache::get($key, 0) >= $limit) {
+                return false;
+            }
+        }
+
+        foreach (array_keys($limits) as $key) {
+            Cache::increment($key);
+        }
+
+        return true;
+    }
+}
