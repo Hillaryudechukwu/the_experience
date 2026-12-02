@@ -21,8 +21,9 @@ use Throwable;
  *
  * A description under the threshold does not stop the search, but it is kept:
  * if nothing better turns up, a short grounded sentence still beats an empty
- * card. Images are taken from the first source that has a licensed one,
- * independently of where the words came from.
+ * card. Images are taken from the first source consulted that has a licensed
+ * one, independently of where the words came from; the search stops at the
+ * first usable description, so image sources belong at the front.
  *
  * A source that throws is skipped, not fatal. Enrichment is an improvement to
  * a place, never a reason to fail the import of one.
@@ -56,8 +57,11 @@ class LayeredPlaceEnricher implements PlaceEnricher
         $meta = [];
 
         foreach ($this->sources as $source) {
-            /* Everything we need is in hand; do not spend on another source. */
-            if ($text !== null && $image !== null) {
+            /* Usable words end the search. Do not keep going in the hope of an
+               image: only the first source (Wikimedia) supplies one, and the
+               sources after it include the metered one, which would then be
+               billed for nearly every place that has no Commons photo. */
+            if ($text !== null) {
                 break;
             }
 

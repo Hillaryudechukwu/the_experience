@@ -20,8 +20,15 @@ class LayeredPlaceEnricherTest extends TestCase
 
     public function test_the_first_useful_description_wins_and_later_sources_are_not_called(): void
     {
+        /* A flag, not $this->fail(): the enricher catches Throwable, so a
+           failure thrown from inside a source would be swallowed. */
+        $thirdCalled = false;
         $second = $this->source('second', fn () => new PlaceEnrichment(summary: self::LONG, sourceName: 'Second'));
-        $third = $this->source('third', fn () => $this->fail('A source after a useful one must not be called.'));
+        $third = $this->source('third', function () use (&$thirdCalled) {
+            $thirdCalled = true;
+
+            return null;
+        });
 
         $result = (new LayeredPlaceEnricher([
             $this->source('first', fn () => null),
@@ -31,6 +38,26 @@ class LayeredPlaceEnricherTest extends TestCase
 
         $this->assertSame('Second', $result->sourceName);
         $this->assertSame(self::LONG, $result->summary);
+        $this->assertFalse($thirdCalled, 'A source after a useful one must not be called.');
+    }
+
+    public function test_a_missing_image_does_not_send_the_search_on_to_the_metered_source(): void
+    {
+        $meteredCalled = false;
+
+        $result = (new LayeredPlaceEnricher([
+            $this->source('wikimedia', fn () => null),
+            $this->source('wikivoyage', fn () => new PlaceEnrichment(summary: self::LONG, sourceName: 'Wikivoyage')),
+            $this->source('foursquare', function () use (&$meteredCalled) {
+                $meteredCalled = true;
+
+                return null;
+            }),
+        ]))->enrich($this->candidate());
+
+        $this->assertSame('Wikivoyage', $result->sourceName);
+        $this->assertFalse($result->hasImage());
+        $this->assertFalse($meteredCalled);
     }
 
     public function test_a_too_short_description_falls_through_to_the_next_source(): void
