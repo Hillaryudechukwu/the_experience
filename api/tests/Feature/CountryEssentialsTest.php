@@ -184,6 +184,35 @@ class CountryEssentialsTest extends TestCase
         $this->assertSame($first, $destination->essentials()->count());
     }
 
+    public function test_a_failed_insert_leaves_no_partial_pack(): void
+    {
+        $destination = $this->destination([
+            'slug' => 'porto-essentials-test',
+            'name' => 'Porto',
+            'country' => 'Portugal',
+            'country_code' => 'PT',
+            'currency' => 'EUR',
+        ]);
+        $inserted = 0;
+        CityEssential::creating(function () use (&$inserted): void {
+            if (++$inserted === 3) {
+                throw new \RuntimeException('connection lost');
+            }
+        });
+
+        try {
+            app(EnsureCountryEssentials::class)->handle($destination);
+            $this->fail('Expected the insert to throw.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('connection lost', $exception->getMessage());
+        } finally {
+            CityEssential::flushEventListeners();
+        }
+
+        $this->assertSame(0, $destination->essentials()->count());
+        $this->assertGreaterThan(0, app(EnsureCountryEssentials::class)->handle($destination));
+    }
+
     public function test_language_card_uses_country_pack_not_activation_placeholder(): void
     {
         /* ActivateDestination still seeds languages as ['en']. The pack must

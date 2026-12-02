@@ -27,6 +27,56 @@ class DestinationImportWorkflowTest extends TestCase
 {
     use BuildsTravelScenarios, RefreshDatabase;
 
+    public function test_an_essentials_failure_does_not_fail_a_finished_import(): void
+    {
+        $destination = $this->destination(['coverage_status' => DestinationCoverageStatus::Queued]);
+        $import = DestinationImport::create([
+            'destination_id' => $destination->id,
+            'status' => DestinationImportStatus::Queued,
+            'stage' => DestinationImportStage::Queued,
+            'provider_key' => 'osm',
+        ]);
+        $run = ProviderSyncRun::create([
+            'provider' => 'osm',
+            'kind' => 'places:test-city',
+            'status' => 'completed',
+            'records_seen' => 12,
+            'started_at' => now(),
+            'finished_at' => now(),
+        ]);
+        $ingest = Mockery::mock(IngestPlaces::class);
+        $ingest->shouldReceive('run')->once()->andReturn([
+            'run' => $run,
+            'created' => 8,
+            'matched' => 3,
+            'needs_review' => 1,
+            'enriched' => 7,
+            'failed' => 0,
+        ]);
+        $readiness = Mockery::mock(DestinationReadinessEvaluator::class);
+        $readiness->shouldReceive('evaluate')->once()->andReturn([
+            'status' => DestinationCoverageStatus::Ready,
+            'published' => 7,
+            'pending_content' => 4,
+            'distinct_kinds' => 4,
+        ]);
+        $essentials = Mockery::mock(EnsureCountryEssentials::class);
+        $essentials->shouldReceive('handle')->once()->andThrow(new \RuntimeException('lock wait timeout'));
+
+        (new ImportDestination($import->id))->handle(
+            $ingest,
+            app(DestinationCoverageStateMachine::class),
+            $readiness,
+            app(RecordBehaviouralEvent::class),
+            $essentials,
+        );
+
+        $import->refresh();
+        $this->assertSame(DestinationImportStatus::Succeeded, $import->status);
+        $this->assertNull($import->error_code);
+        $this->assertFalse($import->retryable);
+    }
+
     public function test_a_successful_import_records_counts_and_marks_the_destination_ready(): void
     {
         $destination = $this->destination(['coverage_status' => DestinationCoverageStatus::Queued]);
