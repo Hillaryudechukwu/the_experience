@@ -489,6 +489,10 @@ return [
             'daily_limit' => (int) env('FOURSQUARE_DAILY_LIMIT', 200),
             'monthly_limit' => (int) env('FOURSQUARE_MONTHLY_LIMIT', 3000),
             'cache_seconds' => 604800,
+            /* "Foursquare has no description" is also a billed answer, and the
+               daily retry would otherwise re-buy it every week for each place
+               still waiting on content. Venues rarely gain one, so keep it 90 days. */
+            'empty_cache_seconds' => (int) env('FOURSQUARE_EMPTY_CACHE_SECONDS', 7776000),
         ],
     ],
 

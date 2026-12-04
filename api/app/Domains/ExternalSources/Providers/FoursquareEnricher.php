@@ -80,7 +80,15 @@ class FoursquareEnricher implements PlaceEnricher
                 return null;
             }
 
-            Cache::put($cacheKey, $payload, (int) config('experience.enrichment.foursquare.cache_seconds', 604800));
+            /* "No description" is kept much longer than a found one. The daily
+               enrichment retry asks again about every place still waiting for
+               content, and those are exactly the places Foursquare had nothing
+               for; on a week's cache each would be billed again every week. */
+            $ttl = ($payload['empty'] ?? false)
+                ? (int) config('experience.enrichment.foursquare.empty_cache_seconds', 7776000)
+                : (int) config('experience.enrichment.foursquare.cache_seconds', 604800);
+
+            Cache::put($cacheKey, $payload, $ttl);
         }
 
         if ($payload['empty'] ?? false) {

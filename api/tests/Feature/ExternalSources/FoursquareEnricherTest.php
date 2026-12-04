@@ -69,6 +69,33 @@ class FoursquareEnricherTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_no_description_is_remembered_for_months_but_a_found_one_only_for_a_week(): void
+    {
+        Http::fake(['places-api.foursquare.com/*' => function ($request) {
+            return Http::response(['results' => $request['query'] === 'Freedom Park' ? [
+                ['fsq_place_id' => 'abc123', 'name' => 'Freedom Park', 'latitude' => 6.4538, 'longitude' => 3.3987, 'description' => 'Arts park in the old prison.'],
+            ] : []]);
+        }]);
+        $enricher = app(FoursquareEnricher::class);
+        $found = $this->candidate();
+        $missing = $this->candidate('Nowhere Special', 6.50, 3.40);
+
+        $enricher->enrich($found);
+        $enricher->enrich($missing);
+        $this->travel(8)->days();
+        $enricher->enrich($found);
+        $enricher->enrich($missing);
+
+        /* Week one: both billed. A week later the found answer is re-checked,
+           but "nothing here" is still known and is not bought again. */
+        Http::assertSentCount(3);
+
+        $this->travel(90)->days();
+        $enricher->enrich($missing);
+
+        Http::assertSentCount(4);
+    }
+
     public function test_the_daily_limit_stops_spend(): void
     {
         config(['experience.enrichment.foursquare.daily_limit' => 1]);
