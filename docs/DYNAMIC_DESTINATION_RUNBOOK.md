@@ -65,6 +65,12 @@ nothing better exists.
 | 3 | Google editorial summary, carried on the Places search result | +$5 per 1,000 nearby searches | Google Maps |
 | 4 | Foursquare description, only with `FOURSQUARE_API_KEY` | Premium field, billed per call; capped by `FOURSQUARE_DAILY_LIMIT` / `FOURSQUARE_MONTHLY_LIMIT` | Powered by Foursquare |
 
+Foursquare's `description` is a Premium field: the account needs purchased
+credits, otherwise every call is refused with HTTP 429 ("no API credits
+remaining"). The enricher then pauses itself for `FOURSQUARE_PAUSE_SECONDS`
+(one hour), logs `enrichment.foursquare_paused` as a warning, and gives the
+reservation back. `FOURSQUARE_DAILY_LIMIT=0` switches it off entirely.
+
 Set `EXPERIENCE_ENRICHMENT_DRIVER=wikimedia` to go back to Wikipedia only.
 Google's summary (and its extra cost) is requested only while the driver is
 `layered` with `google` in its sources, so switching the driver is the only

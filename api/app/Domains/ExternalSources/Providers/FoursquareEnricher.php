@@ -10,6 +10,7 @@ use App\Domains\ExternalSources\DTO\PlaceEnrichment;
 use App\Domains\ExternalSources\Services\OutboundHttp;
 use App\Domains\ExternalSources\Support\PlaceNameMatcher;
 use App\Domains\Shared\ValueObjects\GeoPoint;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -66,8 +67,18 @@ class FoursquareEnricher implements PlaceEnricher
         $payload = Cache::get($cacheKey);
 
         if (! is_array($payload)) {
+            /* Switched off (a limit of 0) or paused after an account error:
+               nothing to report per place, and nothing to spend. */
+            if (! $this->canSpend()) {
+                return null;
+            }
+
             if (! $this->reserveCall()) {
-                Log::warning('enrichment.foursquare_budget_exhausted');
+                /* Once a day, not once per place: a full import would
+                   otherwise write one line for every place still waiting. */
+                if (Cache::add('foursquare:budget-warned:'.now()->format('Y-m-d'), 1, 86400)) {
+                    Log::warning('enrichment.foursquare_budget_exhausted');
+                }
 
                 return null;
             }
@@ -75,7 +86,10 @@ class FoursquareEnricher implements PlaceEnricher
             try {
                 $payload = $this->lookup($candidate) ?? ['empty' => true];
             } catch (Throwable $e) {
-                Log::info('enrichment.foursquare_unavailable', ['message' => $e->getMessage()]);
+                /* A warning, not info: production does not keep info, and a
+                   source that fails silently looks exactly like one that has
+                   nothing to say. */
+                Log::warning('enrichment.foursquare_unavailable', ['message' => $e->getMessage()]);
 
                 return null;
             }
@@ -123,6 +137,13 @@ class FoursquareEnricher implements PlaceEnricher
             ]);
 
         if ($response->failed()) {
+            if ($this->isAccountProblem($response)) {
+                /* Every further call would be refused the same way, so stop
+                   asking, and give the unbilled reservation back. */
+                $this->pause($response);
+                $this->refundCall();
+            }
+
             throw new \RuntimeException("Foursquare returned {$response->status()}.");
         }
 
@@ -152,6 +173,55 @@ class FoursquareEnricher implements PlaceEnricher
         return $best === null ? null : ['id' => $best['id'], 'description' => $best['description']];
     }
 
+    /** Whether a call may be attempted at all: switched on, and not paused. */
+    private function canSpend(): bool
+    {
+        return (int) config('experience.enrichment.foursquare.daily_limit', 200) > 0
+            && (int) config('experience.enrichment.foursquare.monthly_limit', 3000) > 0
+            && ! Cache::has('foursquare:paused');
+    }
+
+    /**
+     * A refusal that asking again cannot fix: bad or unauthorised key, or an
+     * account out of credits (Foursquare answers that with a 429 whose message
+     * says so, which is not the same thing as being rate limited).
+     */
+    private function isAccountProblem(Response $response): bool
+    {
+        return in_array($response->status(), [401, 402, 403], true)
+            || ($response->status() === 429 && stripos($response->body(), 'credits') !== false);
+    }
+
+    private function pause(Response $response): void
+    {
+        $seconds = (int) config('experience.enrichment.foursquare.pause_seconds', 3600);
+
+        Cache::put('foursquare:paused', true, $seconds);
+
+        Log::warning('enrichment.foursquare_paused', [
+            'status' => $response->status(),
+            'message' => mb_substr((string) $response->json('message', ''), 0, 200),
+            'pause_seconds' => $seconds,
+        ]);
+    }
+
+    /** @return array<string,array{0:int,1:int}> counter key => [limit, ttl] */
+    private function allowances(): array
+    {
+        return [
+            'foursquare:calls:'.now()->format('Y-m-d') => [(int) config('experience.enrichment.foursquare.daily_limit', 200), 172800],
+            'foursquare:calls:'.now()->format('Y-m') => [(int) config('experience.enrichment.foursquare.monthly_limit', 3000), 3024000],
+        ];
+    }
+
+    /** Hand back a reservation for a call Foursquare refused without billing. */
+    private function refundCall(): void
+    {
+        foreach (array_keys($this->allowances()) as $key) {
+            Cache::decrement($key);
+        }
+    }
+
     /**
      * Spend one call from today's and this month's allowance, or refuse.
      *
@@ -162,14 +232,9 @@ class FoursquareEnricher implements PlaceEnricher
      */
     private function reserveCall(): bool
     {
-        $limits = [
-            'foursquare:calls:'.now()->format('Y-m-d') => [(int) config('experience.enrichment.foursquare.daily_limit', 200), 172800],
-            'foursquare:calls:'.now()->format('Y-m') => [(int) config('experience.enrichment.foursquare.monthly_limit', 3000), 3024000],
-        ];
-
         $taken = [];
 
-        foreach ($limits as $key => [$limit, $ttl]) {
+        foreach ($this->allowances() as $key => [$limit, $ttl]) {
             Cache::add($key, 0, $ttl);
 
             $taken[] = $key;

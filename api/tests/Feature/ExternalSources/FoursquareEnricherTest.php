@@ -9,6 +9,7 @@ use App\Domains\ExternalSources\Providers\FoursquareEnricher;
 use App\Domains\Shared\ValueObjects\GeoPoint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
 class FoursquareEnricherTest extends TestCase
@@ -134,7 +135,7 @@ class FoursquareEnricherTest extends TestCase
     public function test_an_api_failure_returns_null_and_is_not_cached(): void
     {
         Http::fake(['places-api.foursquare.com/*' => Http::sequence()
-            ->push('nope', 401)
+            ->push('unavailable', 503)
             ->push(['results' => [
                 ['fsq_place_id' => 'abc123', 'name' => 'Freedom Park', 'latitude' => 6.4538, 'longitude' => 3.3987, 'description' => 'Arts park in the old prison.'],
             ]])]);
@@ -142,6 +143,95 @@ class FoursquareEnricherTest extends TestCase
         $this->assertNull(app(FoursquareEnricher::class)->enrich($this->candidate()));
 
         $this->assertNotNull(app(FoursquareEnricher::class)->enrich($this->candidate()));
+    }
+
+    public function test_an_account_out_of_credits_pauses_foursquare_instead_of_asking_for_every_place(): void
+    {
+        Http::fake(['places-api.foursquare.com/*' => Http::response([
+            'message' => 'Your account has no API credits remaining. Purchasing credits is required if you are trying to make Premium calls.',
+        ], 429)]);
+        $enricher = app(FoursquareEnricher::class);
+
+        $this->assertNull($enricher->enrich($this->candidate()));
+        $this->assertNull($enricher->enrich($this->candidate('Another Place', 6.50, 3.40)));
+        $this->assertNull($enricher->enrich($this->candidate('Third Place', 6.51, 3.41)));
+
+        Http::assertSentCount(1);
+        $this->assertTrue(Cache::has('foursquare:paused'));
+    }
+
+    public function test_a_refused_call_for_credits_gives_its_reservation_back(): void
+    {
+        Http::fake(['places-api.foursquare.com/*' => Http::response(['message' => 'no API credits remaining'], 429)]);
+
+        app(FoursquareEnricher::class)->enrich($this->candidate());
+
+        $this->assertSame(0, (int) Cache::get('foursquare:calls:'.now()->format('Y-m-d')));
+        $this->assertSame(0, (int) Cache::get('foursquare:calls:'.now()->format('Y-m')));
+    }
+
+    public function test_an_unauthorised_key_also_pauses_it(): void
+    {
+        Http::fake(['places-api.foursquare.com/*' => Http::response(['message' => 'Invalid token'], 401)]);
+        $enricher = app(FoursquareEnricher::class);
+
+        $enricher->enrich($this->candidate());
+        $enricher->enrich($this->candidate('Another Place', 6.50, 3.40));
+
+        Http::assertSentCount(1);
+    }
+
+    public function test_an_ordinary_rate_limit_does_not_pause_it(): void
+    {
+        Http::fake(['places-api.foursquare.com/*' => Http::response(['message' => 'Too many requests'], 429)]);
+        $enricher = app(FoursquareEnricher::class);
+
+        $enricher->enrich($this->candidate());
+        $enricher->enrich($this->candidate('Another Place', 6.50, 3.40));
+
+        Http::assertSentCount(2);
+        $this->assertFalse(Cache::has('foursquare:paused'));
+    }
+
+    public function test_a_limit_of_zero_switches_it_off_without_calling_or_warning(): void
+    {
+        config(['experience.enrichment.foursquare.daily_limit' => 0]);
+        Http::fake();
+        Log::spy();
+
+        app(FoursquareEnricher::class)->enrich($this->candidate());
+        app(FoursquareEnricher::class)->enrich($this->candidate('Another Place', 6.50, 3.40));
+
+        Http::assertNothingSent();
+        Log::shouldNotHaveReceived('warning');
+    }
+
+    public function test_an_exhausted_budget_is_reported_once_a_day_not_once_per_place(): void
+    {
+        config(['experience.enrichment.foursquare.daily_limit' => 1]);
+        Http::fake(['places-api.foursquare.com/*' => Http::response(['results' => []])]);
+        Log::spy();
+        $enricher = app(FoursquareEnricher::class);
+
+        $enricher->enrich($this->candidate());
+        $enricher->enrich($this->candidate('Second', 6.50, 3.40));
+        $enricher->enrich($this->candidate('Third', 6.51, 3.41));
+        $enricher->enrich($this->candidate('Fourth', 6.52, 3.42));
+
+        Log::shouldHaveReceived('warning')->with('enrichment.foursquare_budget_exhausted')->once();
+    }
+
+    public function test_a_description_already_found_is_still_served_while_paused(): void
+    {
+        Http::fake(['places-api.foursquare.com/*' => Http::response(['results' => [
+            ['fsq_place_id' => 'abc123', 'name' => 'Freedom Park', 'latitude' => 6.4538, 'longitude' => 3.3987, 'description' => 'Arts park in the old prison.'],
+        ]])]);
+        $enricher = app(FoursquareEnricher::class);
+        $enricher->enrich($this->candidate());
+
+        Cache::put('foursquare:paused', true, 3600);
+
+        $this->assertNotNull($enricher->enrich($this->candidate()), 'Paid-for answers are not thrown away because the account later ran dry.');
     }
 
     private function candidate(string $name = 'Freedom Park', float $lat = 6.4538, float $lng = 3.3987): PlaceCandidate

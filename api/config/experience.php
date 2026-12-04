@@ -493,6 +493,9 @@ return [
                daily retry would otherwise re-buy it every week for each place
                still waiting on content. Venues rarely gain one, so keep it 90 days. */
             'empty_cache_seconds' => (int) env('FOURSQUARE_EMPTY_CACHE_SECONDS', 7776000),
+            /* After a refusal asking again cannot fix (no credits, bad key),
+               stop calling for this long. A limit of 0 switches it off. */
+            'pause_seconds' => (int) env('FOURSQUARE_PAUSE_SECONDS', 3600),
         ],
     ],
 
