@@ -53,6 +53,27 @@ After changing environment values, run `php artisan config:clear` followed by
    `POST /api/admin/destination-imports/{id}/retry`. Retry creates or reuses one
    active import; it does not duplicate the old row's provider data.
 
+Grounded place text comes from a chain (`EXPERIENCE_ENRICHMENT_DRIVER=layered`),
+tried cheapest first. A place takes the first description of at least
+`EXPERIENCE_ENRICHMENT_MIN_CHARS` (60) characters; shorter ones are kept only if
+nothing better exists.
+
+| Order | Source | Cost | Credit shown in the app |
+| --- | --- | --- | --- |
+| 1 | Wikipedia (Wikidata, Commons images) | free | Wikipedia |
+| 2 | Wikivoyage listings, matched by wikidata id or name + coordinates | free | Wikivoyage (CC BY-SA 3.0) |
+| 3 | Google editorial summary, carried on the Places search result | +$5 per 1,000 nearby searches | Google Maps |
+| 4 | Foursquare description, only with `FOURSQUARE_API_KEY` | Premium field, billed per call; capped by `FOURSQUARE_DAILY_LIMIT` / `FOURSQUARE_MONTHLY_LIMIT` | Powered by Foursquare |
+
+Set `EXPERIENCE_ENRICHMENT_DRIVER=wikimedia` to go back to Wikipedia only.
+Google's summary (and its extra cost) is requested only while the driver is
+`layered` with `google` in its sources, so switching the driver is the only
+step needed to start or stop paying for it. Set
+`GOOGLE_PLACES_EDITORIAL_SUMMARY=false` to stay in the cheaper tier even under
+`layered`.
+After enabling a source, run `php artisan destinations:retry-enrichment` to fill
+places that were waiting on content.
+
 Content enrichment has an independent daily retry queue. Run
 `php artisan destinations:retry-enrichment` manually after a Wikimedia outage;
 it only fills sourced gaps on existing canonical places and does not repeat

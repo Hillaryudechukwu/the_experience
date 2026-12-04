@@ -431,6 +431,8 @@ return [
             'nominatim' => 55,    // policy is 1 req/sec
             'osrm' => 60,
             'wikimedia' => 200,
+            'wikivoyage' => 100,
+            'foursquare' => 60,
             'google_places' => 300,
             'frankfurter' => 60,
             /* Commercial APIs meter by contract rather than by goodwill, so
@@ -457,13 +459,41 @@ return [
             /* Google's terms restrict retention of most Places content, so this
                is request coalescing rather than a content cache. */
             'cache_seconds' => 900,
+            /* Ask Google for its editorial summary. Used as grounded text by
+               the layered enricher; costs $5 more per 1,000 nearby searches.
+               Requested only while enrichment.driver is "layered" with
+               "google" in its sources, so the Wikipedia-only driver never
+               pays for it. Set false to opt out even then. */
+            'editorial_summary' => (bool) env('GOOGLE_PLACES_EDITORIAL_SUMMARY', true),
         ],
     ],
 
     /* Editorial content and imagery (spec s7). */
     'enrichment' => [
-        'driver' => env('EXPERIENCE_ENRICHMENT_DRIVER', 'wikimedia'),
+        /* "wikimedia" = Wikipedia only; "layered" = the sources below, in order. */
+        'driver' => env('EXPERIENCE_ENRICHMENT_DRIVER', 'layered'),
         'cache_seconds' => 604800,
+
+        /* Cheapest and most trusted first. Foursquare is metered, so it only
+           runs for a place the others could not describe, and only with a key. */
+        'sources' => ['wikimedia', 'wikivoyage', 'google', 'foursquare'],
+
+        /* A description shorter than this does not end the search. It is kept
+           as a last resort, so no place that had one before loses it. */
+        'min_summary_chars' => (int) env('EXPERIENCE_ENRICHMENT_MIN_CHARS', 60),
+
+        'foursquare' => [
+            'api_key' => env('FOURSQUARE_API_KEY'),
+            /* Premium fields (the description) bill per call. These are
+               ceilings on that spend, not targets. */
+            'daily_limit' => (int) env('FOURSQUARE_DAILY_LIMIT', 200),
+            'monthly_limit' => (int) env('FOURSQUARE_MONTHLY_LIMIT', 3000),
+            'cache_seconds' => 604800,
+            /* "Foursquare has no description" is also a billed answer, and the
+               daily retry would otherwise re-buy it every week for each place
+               still waiting on content. Venues rarely gain one, so keep it 90 days. */
+            'empty_cache_seconds' => (int) env('FOURSQUARE_EMPTY_CACHE_SECONDS', 7776000),
+        ],
     ],
 
     'currency' => [

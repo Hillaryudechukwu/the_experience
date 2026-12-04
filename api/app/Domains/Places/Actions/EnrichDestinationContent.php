@@ -30,8 +30,24 @@ class EnrichDestinationContent
             ->where('destination_id', $destination->id)
             ->where('status', 'needs_content')
             ->whereNotNull('place_id')
+            /* Least recently tried first, never-tried before all. A plain
+               limit kept handing back the same batch, so a destination with
+               more waiting places than the limit never got to the rest. */
+            /* "is not null" sorts false (never tried) first on both Postgres
+               and MySQL/MariaDB; NULLS FIRST is Postgres-only. */
+            ->orderByRaw('content_retried_at is not null')
+            ->orderBy('content_retried_at')
+            ->orderBy('id')
             ->limit($limit)
             ->get();
+
+        /* Stamped before trying, so a place that throws or times out also
+           goes to the back of the queue. The base query leaves updated_at
+           alone: being retried is not an edit. */
+        Experience::query()
+            ->whereKey($experiences->modelKeys())
+            ->toBase()
+            ->update(['content_retried_at' => now()]);
 
         foreach ($experiences as $experience) {
             try {
@@ -92,6 +108,7 @@ class EnrichDestinationContent
             phone: $metadata['phone'] ?? $place->phone,
             externalRefs: (array) ($metadata['external_refs'] ?? []),
             categories: (array) ($metadata['categories'] ?? []),
+            editorialSummary: $metadata['editorial_summary'] ?? null,
         );
     }
 }

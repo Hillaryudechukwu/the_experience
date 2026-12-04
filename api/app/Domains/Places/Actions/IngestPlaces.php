@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace App\Domains\Places\Actions;
 
 use App\Domains\Destinations\Models\Destination;
+use App\Domains\Experiences\Models\Experience;
+use App\Domains\Experiences\Models\ExperienceCategory;
 use App\Domains\ExternalSources\Contracts\PlaceDataProvider;
 use App\Domains\ExternalSources\Contracts\PlaceEnricher;
 use App\Domains\ExternalSources\DTO\PlaceCandidate;
 use App\Domains\ExternalSources\Models\ExternalEntity;
 use App\Domains\ExternalSources\Models\ProviderSyncFailure;
 use App\Domains\ExternalSources\Models\ProviderSyncRun;
-use App\Domains\Experiences\Models\Experience;
-use App\Domains\Experiences\Models\ExperienceCategory;
 use App\Domains\Places\Models\Place;
 use App\Domains\Places\Services\ExperienceDraftFactory;
 use App\Domains\Places\Services\PlaceResolution;
@@ -60,7 +60,7 @@ class IngestPlaces
 
         $run = ProviderSyncRun::create([
             'provider' => $this->places->key(),
-            'kind' => 'places:' . $destination->slug,
+            'kind' => 'places:'.$destination->slug,
             'started_at' => CarbonImmutable::now(),
             'status' => 'running',
         ]);
@@ -219,7 +219,7 @@ class IngestPlaces
                 ['provider' => 'wikidata', 'provider_id' => $candidate->externalRefs['wikidata'], 'entity_type' => 'place'],
                 [
                     'entity_id' => $place->id,
-                    'external_url' => 'https://www.wikidata.org/wiki/' . $candidate->externalRefs['wikidata'],
+                    'external_url' => 'https://www.wikidata.org/wiki/'.$candidate->externalRefs['wikidata'],
                     'confidence' => 1.0,
                     'last_synced_at' => CarbonImmutable::now(),
                 ],
@@ -297,7 +297,7 @@ class IngestPlaces
             'place_id' => $place->id,
             'neighbourhood_id' => $place->neighbourhood_id,
             'slug' => $this->slug($destination, $candidate),
-            'data_source' => $candidate->provider . ($enrichment !== null ? '+wikimedia' : ''),
+            'data_source' => $candidate->provider.($enrichment !== null ? '+'.($enrichment->meta['source'] ?? 'wikimedia') : ''),
             'verified_at' => CarbonImmutable::now(),
         ]));
 
@@ -349,10 +349,10 @@ class IngestPlaces
 
     private function slug(Destination $destination, PlaceCandidate $candidate): string
     {
-        $base = $destination->slug . '-' . Str::slug($candidate->name);
-        $suffix = substr(md5($candidate->provider . $candidate->providerId), 0, 6);
+        $base = $destination->slug.'-'.Str::slug($candidate->name);
+        $suffix = substr(md5($candidate->provider.$candidate->providerId), 0, 6);
 
-        return Str::limit($base, 80, '') . '-' . $suffix;
+        return Str::limit($base, 80, '').'-'.$suffix;
     }
 
     private function recordFailure(ProviderSyncRun $run, ?PlaceCandidate $candidate, string $stage, Throwable $e): void
