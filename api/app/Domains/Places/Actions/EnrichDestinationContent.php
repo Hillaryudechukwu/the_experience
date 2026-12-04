@@ -30,8 +30,21 @@ class EnrichDestinationContent
             ->where('destination_id', $destination->id)
             ->where('status', 'needs_content')
             ->whereNotNull('place_id')
+            /* Least recently tried first, never-tried before all. A plain
+               limit kept handing back the same batch, so a destination with
+               more waiting places than the limit never got to the rest. */
+            ->orderByRaw('content_retried_at asc nulls first')
+            ->orderBy('id')
             ->limit($limit)
             ->get();
+
+        /* Stamped before trying, so a place that throws or times out also
+           goes to the back of the queue. The base query leaves updated_at
+           alone: being retried is not an edit. */
+        Experience::query()
+            ->whereKey($experiences->modelKeys())
+            ->toBase()
+            ->update(['content_retried_at' => now()]);
 
         foreach ($experiences as $experience) {
             try {

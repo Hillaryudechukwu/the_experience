@@ -98,6 +98,38 @@ class DestinationOptimisationTest extends TestCase
         $this->assertDatabaseCount('places', 1);
     }
 
+    public function test_the_retry_moves_on_to_places_it_has_not_tried_yet(): void
+    {
+        $destination = $this->destination(['coverage_status' => DestinationCoverageStatus::Limited]);
+        $waiting = collect(range(1, 3))->map(fn () => $this->experience($destination, [
+            'status' => 'needs_content',
+            'summary' => '',
+            'why_it_matters' => '',
+            'content_source_url' => null,
+        ]));
+        $asked = [];
+        $enricher = Mockery::mock(PlaceEnricher::class);
+        $enricher->shouldReceive('enrich')->andReturnUsing(function ($candidate) use (&$asked) {
+            $asked[] = $candidate->providerId;
+
+            return null;
+        });
+        $this->app->instance(PlaceEnricher::class, $enricher);
+        $action = app(EnrichDestinationContent::class);
+
+        $action->run($destination, 2);
+        $this->travel(1)->days();
+        $action->run($destination, 2);
+
+        /* Nothing could describe any of them; the second run still reaches
+           the one the first run left out, instead of the same two again. */
+        $this->assertEqualsCanonicalizing(
+            $waiting->map(fn ($experience) => (string) $experience->place_id)->all(),
+            array_unique($asked),
+        );
+        $this->assertSame($waiting->first()->updated_at->toIso8601String(), $waiting->first()->fresh()->updated_at->toIso8601String());
+    }
+
     public function test_enrichment_retry_can_recover_a_failed_destination(): void
     {
         $destination = $this->destination(['coverage_status' => DestinationCoverageStatus::Failed]);
