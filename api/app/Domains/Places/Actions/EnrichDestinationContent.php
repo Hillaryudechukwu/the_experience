@@ -33,7 +33,10 @@ class EnrichDestinationContent
             /* Least recently tried first, never-tried before all. A plain
                limit kept handing back the same batch, so a destination with
                more waiting places than the limit never got to the rest. */
-            ->orderByRaw('content_retried_at asc nulls first')
+            /* "is not null" sorts false (never tried) first on both Postgres
+               and MySQL/MariaDB; NULLS FIRST is Postgres-only. */
+            ->orderByRaw('content_retried_at is not null')
+            ->orderBy('content_retried_at')
             ->orderBy('id')
             ->limit($limit)
             ->get();
