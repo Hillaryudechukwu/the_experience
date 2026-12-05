@@ -37,6 +37,12 @@ class FoursquareEnricher implements PlaceEnricher
     /** How far from our coordinates the matching venue may sit. */
     private const MAX_METRES = 300;
 
+    /** Exception code for a refusal that paused the source (already logged). */
+    private const PAUSED = 1;
+
+    /** The shortest pause: a refused call is refunded, so a pause is the only brake. */
+    private const MIN_PAUSE_SECONDS = 60;
+
     public function __construct(
         private readonly OutboundHttp $http,
         private readonly PlaceNameMatcher $names,
@@ -73,7 +79,9 @@ class FoursquareEnricher implements PlaceEnricher
                 return null;
             }
 
-            if (! $this->reserveCall()) {
+            $reserved = $this->reserveCall();
+
+            if ($reserved === null) {
                 /* Once a day, not once per place: a full import would
                    otherwise write one line for every place still waiting. */
                 if (Cache::add('foursquare:budget-warned:'.now()->format('Y-m-d'), 1, 86400)) {
@@ -84,12 +92,14 @@ class FoursquareEnricher implements PlaceEnricher
             }
 
             try {
-                $payload = $this->lookup($candidate) ?? ['empty' => true];
+                $payload = $this->lookup($candidate, $reserved) ?? ['empty' => true];
             } catch (Throwable $e) {
                 /* A warning, not info: production does not keep info, and a
                    source that fails silently looks exactly like one that has
-                   nothing to say. */
-                Log::warning('enrichment.foursquare_unavailable', ['message' => $e->getMessage()]);
+                   nothing to say. A pause has already said so, once. */
+                if ($e->getCode() !== self::PAUSED) {
+                    Log::warning('enrichment.foursquare_unavailable', ['message' => $e->getMessage()]);
+                }
 
                 return null;
             }
@@ -117,8 +127,11 @@ class FoursquareEnricher implements PlaceEnricher
         );
     }
 
-    /** @return array{id:string,description:string}|null */
-    private function lookup(PlaceCandidate $candidate): ?array
+    /**
+     * @param  list<string>  $reserved  the counter keys this call was reserved on
+     * @return array{id:string,description:string}|null
+     */
+    private function lookup(PlaceCandidate $candidate, array $reserved): ?array
     {
         $response = $this->http
             ->for($this->key(), 20, 'application/json')
@@ -141,7 +154,9 @@ class FoursquareEnricher implements PlaceEnricher
                 /* Every further call would be refused the same way, so stop
                    asking, and give the unbilled reservation back. */
                 $this->pause($response);
-                $this->refundCall();
+                $this->refund($reserved);
+
+                throw new \RuntimeException("Foursquare refused the call ({$response->status()}).", self::PAUSED);
             }
 
             throw new \RuntimeException("Foursquare returned {$response->status()}.");
@@ -189,14 +204,18 @@ class FoursquareEnricher implements PlaceEnricher
     private function isAccountProblem(Response $response): bool
     {
         return in_array($response->status(), [401, 402, 403], true)
-            || ($response->status() === 429 && stripos($response->body(), 'credits') !== false);
+            || ($response->status() === 429 && stripos($response->body(), 'credit') !== false);
     }
 
     private function pause(Response $response): void
     {
-        $seconds = (int) config('experience.enrichment.foursquare.pause_seconds', 3600);
+        $seconds = max(self::MIN_PAUSE_SECONDS, (int) config('experience.enrichment.foursquare.pause_seconds', 3600));
 
-        Cache::put('foursquare:paused', true, $seconds);
+        /* add, not put: parallel workers refused at the same moment must not
+           each push the end of the pause later, or each log it again. */
+        if (! Cache::add('foursquare:paused', true, $seconds)) {
+            return;
+        }
 
         Log::warning('enrichment.foursquare_paused', [
             'status' => $response->status(),
@@ -214,10 +233,16 @@ class FoursquareEnricher implements PlaceEnricher
         ];
     }
 
-    /** Hand back a reservation for a call Foursquare refused without billing. */
-    private function refundCall(): void
+    /**
+     * Hand back a reservation for a call Foursquare refused without billing,
+     * on the very keys it was taken from: rebuilding them from the clock would
+     * credit tomorrow's allowance for a call that started before midnight.
+     *
+     * @param  list<string>  $keys
+     */
+    private function refund(array $keys): void
     {
-        foreach (array_keys($this->allowances()) as $key) {
+        foreach ($keys as $key) {
             Cache::decrement($key);
         }
     }
@@ -229,8 +254,10 @@ class FoursquareEnricher implements PlaceEnricher
      * atomic, so parallel import workers cannot all read "199" and all go
      * ahead. A refused reservation is handed back so it does not eat into
      * the allowance.
+     *
+     * @return list<string>|null the counter keys taken, or null when refused
      */
-    private function reserveCall(): bool
+    private function reserveCall(): ?array
     {
         $taken = [];
 
@@ -240,14 +267,12 @@ class FoursquareEnricher implements PlaceEnricher
             $taken[] = $key;
 
             if ((int) Cache::increment($key) > $limit) {
-                foreach ($taken as $spent) {
-                    Cache::decrement($spent);
-                }
+                $this->refund($taken);
 
-                return false;
+                return null;
             }
         }
 
-        return true;
+        return $taken;
     }
 }

@@ -221,6 +221,72 @@ class FoursquareEnricherTest extends TestCase
         Log::shouldHaveReceived('warning')->with('enrichment.foursquare_budget_exhausted')->once();
     }
 
+    public function test_a_pause_of_zero_still_pauses_for_a_minute(): void
+    {
+        config(['experience.enrichment.foursquare.pause_seconds' => 0]);
+        Http::fake(['places-api.foursquare.com/*' => Http::response(['message' => 'no API credits remaining'], 429)]);
+        $enricher = app(FoursquareEnricher::class);
+
+        $enricher->enrich($this->candidate());
+        $enricher->enrich($this->candidate('Another Place', 6.50, 3.40));
+
+        Http::assertSentCount(1);
+        $this->assertTrue(Cache::has('foursquare:paused'));
+    }
+
+    public function test_a_refusal_worded_with_credit_in_the_singular_also_pauses_it(): void
+    {
+        Http::fake(['places-api.foursquare.com/*' => Http::response(['message' => 'Insufficient credit balance'], 429)]);
+
+        app(FoursquareEnricher::class)->enrich($this->candidate());
+
+        $this->assertTrue(Cache::has('foursquare:paused'));
+    }
+
+    public function test_a_refund_goes_back_to_the_day_the_call_was_reserved_on(): void
+    {
+        $this->travelTo(now()->setDate(2026, 1, 31)->setTime(23, 59, 59));
+        $day = 'foursquare:calls:2026-01-31';
+        $month = 'foursquare:calls:2026-01';
+        Http::fake(function () {
+            $this->travelTo(now()->addSeconds(2));
+
+            return Http::response(['message' => 'no API credits remaining'], 429);
+        });
+
+        app(FoursquareEnricher::class)->enrich($this->candidate());
+
+        $this->assertSame(0, (int) Cache::get($day));
+        $this->assertSame(0, (int) Cache::get($month));
+        $this->assertNull(Cache::get('foursquare:calls:2026-02-01'));
+        $this->assertNull(Cache::get('foursquare:calls:2026-02'));
+    }
+
+    public function test_a_pause_is_logged_once_and_not_again_as_unavailable(): void
+    {
+        Http::fake(['places-api.foursquare.com/*' => Http::response(['message' => 'Invalid token'], 401)]);
+        Log::spy();
+
+        app(FoursquareEnricher::class)->enrich($this->candidate());
+
+        Log::shouldHaveReceived('warning')->with('enrichment.foursquare_paused', \Mockery::any())->once();
+        Log::shouldNotHaveReceived('warning', ['enrichment.foursquare_unavailable', \Mockery::any()]);
+    }
+
+    public function test_a_second_refusal_does_not_extend_the_pause(): void
+    {
+        Cache::put('foursquare:paused', true, 120);
+        $this->travel(100)->seconds();
+        Http::fake(['places-api.foursquare.com/*' => Http::response(['message' => 'Invalid token'], 401)]);
+
+        // A worker that had already passed the pause check when the first refusal landed.
+        $method = new \ReflectionMethod(FoursquareEnricher::class, 'pause');
+        $method->invoke(app(FoursquareEnricher::class), Http::get('https://places-api.foursquare.com/x'));
+
+        $this->travel(30)->seconds();
+        $this->assertFalse(Cache::has('foursquare:paused'));
+    }
+
     public function test_a_description_already_found_is_still_served_while_paused(): void
     {
         Http::fake(['places-api.foursquare.com/*' => Http::response(['results' => [

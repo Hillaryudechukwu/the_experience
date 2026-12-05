@@ -485,7 +485,8 @@ return [
         'foursquare' => [
             'api_key' => env('FOURSQUARE_API_KEY'),
             /* Premium fields (the description) bill per call. These are
-               ceilings on that spend, not targets. */
+               ceilings on that spend, not targets; a limit of 0 switches
+               Foursquare off. */
             'daily_limit' => (int) env('FOURSQUARE_DAILY_LIMIT', 200),
             'monthly_limit' => (int) env('FOURSQUARE_MONTHLY_LIMIT', 3000),
             'cache_seconds' => 604800,
@@ -494,7 +495,9 @@ return [
                still waiting on content. Venues rarely gain one, so keep it 90 days. */
             'empty_cache_seconds' => (int) env('FOURSQUARE_EMPTY_CACHE_SECONDS', 7776000),
             /* After a refusal asking again cannot fix (no credits, bad key),
-               stop calling for this long. A limit of 0 switches it off. */
+               stop calling for this long. Never less than a minute: the
+               refused call is refunded, so without a pause nothing would
+               stop every place from asking again. */
             'pause_seconds' => (int) env('FOURSQUARE_PAUSE_SECONDS', 3600),
         ],
     ],
