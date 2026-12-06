@@ -43,6 +43,42 @@ class WikimediaEnricherTest extends TestCase
         $this->assertFalse($result->hasImage(), 'An image we cannot attribute is one we must not publish.');
     }
 
+    public function test_a_name_matched_article_about_a_place_in_another_country_is_rejected(): void
+    {
+        /* Abuja has a "Central Park", and Wikipedia's "Central Park" is in
+           Manhattan. The article is geotagged ~12,000 km away, so it must not
+           describe the Abuja place, whatever its name. */
+        Http::fake(['en.wikipedia.org/*' => Http::response([
+            'extract' => 'Central Park is an urban park in Manhattan, New York City.',
+            'content_urls' => ['desktop' => ['page' => 'https://en.wikipedia.org/wiki/Central_Park']],
+            'coordinates' => ['lat' => 40.7829, 'lon' => -73.9654],
+        ])]);
+
+        $result = app(WikimediaEnricher::class)->enrich(new PlaceCandidate(
+            provider: 'google_places',
+            providerId: 'ChIJabuja',
+            name: 'Central Park',
+            point: new GeoPoint(9.0636796, 7.4909814),
+        ));
+
+        $this->assertNull($result, 'A New York park must never describe an Abuja place.');
+    }
+
+    public function test_a_name_matched_article_with_no_coordinates_is_rejected(): void
+    {
+        Http::fake(['en.wikipedia.org/*' => Http::response([
+            'extract' => 'Magic Land is a series of children\'s books by a Soviet writer.',
+            'content_urls' => ['desktop' => ['page' => 'https://en.wikipedia.org/wiki/Magic_Land']],
+        ])]);
+
+        $this->assertNull(app(WikimediaEnricher::class)->enrich(new PlaceCandidate(
+            provider: 'google_places',
+            providerId: 'ChIJmagic',
+            name: 'Magic Land',
+            point: new GeoPoint(9.0415110, 7.4508263),
+        )));
+    }
+
     public function test_a_place_with_no_external_references_falls_back_to_its_name(): void
     {
         Http::fake($this->happyPath());
