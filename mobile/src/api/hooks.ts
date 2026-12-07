@@ -975,7 +975,15 @@ export function useLogin() {
     },
     onSuccess: async () => {
       await restoreOwnedJourney();
-      client.invalidateQueries();
+      /* Drop the guest denial before the root gate routes, then wait for the
+         signed-in entitlement so a tester / paid account is not sent to the
+         paywall on a stale cache hit. */
+      client.removeQueries({ queryKey: keys.entitlement() });
+      await client.invalidateQueries();
+      await client.fetchQuery({
+        queryKey: keys.entitlement(),
+        queryFn: () => wrapped(http.get<{ data: Entitlement }>('/billing/entitlement')),
+      });
     },
   });
 }
