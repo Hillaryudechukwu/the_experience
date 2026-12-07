@@ -26,7 +26,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   const ready = useAppLock((s) => s.ready);
   const locked = useAppLock((s) => s.locked);
   const enabled = useAppLock((s) => s.enabled);
-  const [away, setAway] = useState(false);
+  const away = useAppLock((s) => s.away);
+  const setAway = useAppLock((s) => s.setAway);
   const noteBackgrounded = useAppLock((s) => s.noteBackgrounded);
   const noteBecameActive = useAppLock((s) => s.noteBecameActive);
 
@@ -54,7 +55,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     });
 
     return () => sub.remove();
-  }, [noteBackgrounded, noteBecameActive]);
+  }, [noteBackgrounded, noteBecameActive, setAway]);
 
   /* Until the preference is read we cannot know whether to lock, so on a
      device that could lock, nothing behind the gate is shown or tappable. */

@@ -12,6 +12,9 @@ type AppLockState = {
   ready: boolean;
   enabled: boolean;
   locked: boolean;
+  /** App is inactive/backgrounded (app switcher, Control Centre). */
+  away: boolean;
+  setAway: (away: boolean) => void;
   /** Hydrate preference + decide cold-start lock. Never rejects. */
   hydrate: () => Promise<void>;
   /** Preference only — does not lock the open session. */
@@ -41,10 +44,21 @@ let recheckOnActive = false;
  * "enabled" already means a signed-in traveller turned it on — no token read,
  * which could fail or lag, stands between resuming and locking.
  */
+/**
+ * Whether app content must be hidden right now: locked, or in the app
+ * switcher with the lock on. Native modals (Sheet) live in their own window
+ * above the gate's overlay, so they read this and hide themselves.
+ */
+export const selectShouldHideContent = (s: Pick<AppLockState, 'locked' | 'enabled' | 'away'>) =>
+  s.locked || (s.enabled && s.away);
+
 export const useAppLock = create<AppLockState>((set, get) => ({
   ready: false,
   enabled: false,
   locked: false,
+  away: false,
+
+  setAway: (away) => set({ away }),
 
   hydrate: async () => {
     if (!biometricLockSupportedOnPlatform()) {
