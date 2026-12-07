@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { isCancelledError, keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { ApiError, clearIdentity, http, setAuthToken } from './client';
 import { showAlert } from '../lib/alert';
@@ -239,6 +239,11 @@ export type Entitlement = {
   store: 'apple' | 'google' | null;
 };
 
+const entitlementQuery = () => ({
+  queryKey: keys.entitlement(),
+  queryFn: () => wrapped(http.get<{ data: Entitlement }>('/billing/entitlement')),
+});
+
 /**
  * Whether a paid month covers now (Subscription JEM §11 P4).
  *
@@ -252,8 +257,7 @@ export type Entitlement = {
  */
 export function useEntitlement() {
   return useQuery({
-    queryKey: keys.entitlement(),
-    queryFn: () => wrapped(http.get<{ data: Entitlement }>('/billing/entitlement')),
+    ...entitlementQuery(),
     /*
      * Re-asked whenever the app comes back, against the global default.
      * A month bought on another device, or a renewal that landed overnight,
@@ -946,6 +950,41 @@ export type AuthUser = {
   providers?: string[];
 };
 
+/*
+ * Everything a new token changes. The cached entitlement was asked as a
+ * guest, so it is fetched again with the token before the caller routes:
+ * a tester or paid account must not meet the paywall on a stale denial.
+ * A guest fetch still in flight is cancelled first, or the fetch below would
+ * join it and hand back the guest answer. If the fresh fetch fails, sign-in
+ * has still worked: the stale denial is reset to "unknown" so the gate waits
+ * for the next answer rather than routing on it. A cancelled fetch is not a
+ * failure: something else (the 402 handler's invalidate) started a newer one
+ * with the same token, so the cache is left to that.
+ *
+ * The journey and the entitlement are independent reads, so they are asked
+ * together; the rest of the cache is invalidated once the journey ids it is
+ * keyed by are restored.
+ */
+async function afterSignIn(client: ReturnType<typeof useQueryClient>) {
+  const refreshEntitlement = async () => {
+    await client.cancelQueries({ queryKey: keys.entitlement() });
+    try {
+      await client.fetchQuery({ ...entitlementQuery(), staleTime: 0 });
+    } catch (cause) {
+      if (isCancelledError(cause)) return;
+      void client.resetQueries({ queryKey: keys.entitlement() }).catch(() => undefined);
+    }
+  };
+
+  await Promise.all([
+    restoreOwnedJourney().then(() => {
+      /* Not awaited: routing should not wait on every screen's data. */
+      void client.invalidateQueries({ predicate: (query) => query.queryKey[0] !== keys.entitlement()[0] });
+    }),
+    refreshEntitlement(),
+  ]);
+}
+
 export function useRegister() {
   const client = useQueryClient();
 
@@ -955,10 +994,7 @@ export function useRegister() {
       await setAuthToken(result.token);
       return result.user;
     },
-    onSuccess: async () => {
-      await restoreOwnedJourney();
-      client.invalidateQueries();
-    },
+    onSuccess: () => afterSignIn(client),
     /* Screens surface field errors inline; a second system alert stacks badly
        behind the keyboard on small phones. */
   });
@@ -973,10 +1009,7 @@ export function useLogin() {
       await setAuthToken(result.token);
       return result.user;
     },
-    onSuccess: async () => {
-      await restoreOwnedJourney();
-      client.invalidateQueries();
-    },
+    onSuccess: () => afterSignIn(client),
   });
 }
 
@@ -1028,10 +1061,7 @@ export function useIdentitySignIn() {
       await setAuthToken(result.token);
       return result.user;
     },
-    onSuccess: async () => {
-      await restoreOwnedJourney();
-      client.invalidateQueries();
-    },
+    onSuccess: () => afterSignIn(client),
   });
 }
 

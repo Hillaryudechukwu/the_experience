@@ -20,7 +20,9 @@ export default function Gate() {
 
   /* Never guess. Showing the tabs and snatching them back on a 402, or
      showing a paywall to somebody who has paid, are both worse than a
-     moment of nothing. */
+     moment of nothing. Sign-in refetches the entitlement before it routes
+     here (afterSignIn in api/hooks), so a guest denial is never read as the
+     signed-in answer. */
   if (!ready || isLoading) {
     return (
       <Screen scroll={false} contentStyle={{ justifyContent: 'center' }}>
