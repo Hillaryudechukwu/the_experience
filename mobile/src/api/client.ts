@@ -6,27 +6,67 @@ import { Platform } from 'react-native';
 const GUEST_TOKEN_KEY = 'experience.guest_token';
 const AUTH_TOKEN_KEY = 'experience.auth_token';
 
+/**
+ * Lives in AsyncStorage, which an uninstall wipes. The iOS keychain does not:
+ * without this, a reinstall would wake up signed in to the last account while
+ * its lock preference, onboarding and guest token are all gone.
+ */
+const INSTALL_MARKER_KEY = 'experience.install_marker';
+
+type PersistedAuthToken = {
+  token: string | null;
+  /** False when the keychain could not be read — the answer is a guess. */
+  ok: boolean;
+};
+
 /** Auth tokens belong in the keychain / Keystore on device; AsyncStorage on web. */
-async function readPersistedAuthToken(): Promise<string | null> {
+async function readPersistedAuthToken(): Promise<PersistedAuthToken> {
   if (Platform.OS === 'web') {
-    return AsyncStorage.getItem(AUTH_TOKEN_KEY);
+    return { token: await AsyncStorage.getItem(AUTH_TOKEN_KEY), ok: true };
   }
 
-  const secure = await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
-  if (secure) return secure;
+  const [marker, legacy] = await Promise.all([
+    AsyncStorage.getItem(INSTALL_MARKER_KEY),
+    AsyncStorage.getItem(AUTH_TOKEN_KEY),
+  ]);
+
+  if (marker === null) {
+    /* First launch of this install (or the first keychain build). Anything
+       already in the keychain was left by a previous install — forget it.
+       An upgrade's token is still in AsyncStorage and is lifted below. */
+    try {
+      await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
+    } catch {
+      /* absent key, or keychain unavailable — the read below decides */
+    }
+    try {
+      await AsyncStorage.setItem(INSTALL_MARKER_KEY, '1');
+    } catch {
+      /* try again next launch */
+    }
+  }
+
+  let secure: string | null;
+  try {
+    secure = await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+  } catch {
+    /* Keychain locked (background launch before first unlock) or a broken
+       Keystore. Serve whatever AsyncStorage has and let the caller retry. */
+    return { token: legacy, ok: false };
+  }
+  if (secure) return { token: secure, ok: true };
 
   /* Older builds kept the Sanctum token in AsyncStorage — lift it once. */
-  const legacy = await AsyncStorage.getItem(AUTH_TOKEN_KEY);
-  if (!legacy) return null;
+  if (!legacy) return { token: null, ok: true };
 
   try {
     await SecureStore.setItemAsync(AUTH_TOKEN_KEY, legacy);
   } catch {
-    /* Keep serving the in-memory / legacy value if the keychain write fails. */
-    return legacy;
+    /* Keep serving the legacy value if the keychain write fails. */
+    return { token: legacy, ok: true };
   }
   await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
-  return legacy;
+  return { token: legacy, ok: true };
 }
 
 async function writePersistedAuthToken(token: string | null): Promise<void> {
@@ -37,7 +77,16 @@ async function writePersistedAuthToken(token: string | null): Promise<void> {
   }
 
   if (token) {
-    await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
+    /* This install owns the keychain entry from here on. */
+    await AsyncStorage.setItem(INSTALL_MARKER_KEY, '1');
+    try {
+      await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
+    } catch {
+      /* A sign-in the server accepted must not fail on the keychain. Park it
+         in AsyncStorage; the next launch lifts it into the keychain. */
+      await AsyncStorage.setItem(AUTH_TOKEN_KEY, token);
+      return;
+    }
   } else {
     try {
       await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
@@ -139,8 +188,14 @@ async function hydrate() {
     readPersistedAuthToken(),
   ]);
   guestToken = g;
-  authToken = a;
-  hydrated = true;
+  if (a.ok) {
+    authToken = a.token;
+    hydrated = true;
+  } else {
+    /* Keychain unreadable: keep any token already in memory, and leave
+       hydrated false so the next request asks the keychain again. */
+    authToken = authToken ?? a.token;
+  }
 }
 
 export async function setAuthToken(token: string | null) {

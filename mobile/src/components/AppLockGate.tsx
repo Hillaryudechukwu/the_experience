@@ -42,14 +42,25 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, [noteBackgrounded, noteBecameActive]);
 
+  /* Until the preference is read we cannot know whether to lock, so on a
+     device that could lock, nothing behind the gate is shown or tappable. */
+  const pending = !ready && Platform.OS !== 'web';
+  const hidden = locked || pending;
+
   return (
     <View style={styles.fill}>
-      <View style={styles.fill} pointerEvents={locked ? 'none' : 'auto'}>
+      <View style={styles.fill} pointerEvents={hidden ? 'none' : 'auto'}>
         {children}
       </View>
       {ready && locked ? <LockOverlay /> : null}
+      {pending ? <PendingCover /> : null}
     </View>
   );
+}
+
+function PendingCover() {
+  const colors = useTheme();
+  return <View style={[styles.overlay, { backgroundColor: colors.background.base }]} />;
 }
 
 function LockOverlay() {

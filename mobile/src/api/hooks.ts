@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { ApiError, clearIdentity, http, setAuthToken } from './client';
 import { useAppLock } from '../store/appLock';
@@ -251,10 +251,12 @@ export type Entitlement = {
  * Deliberately not gated: a traveller with no month has to be able to ask
  * whether they have one.
  */
+const fetchEntitlement = () => wrapped(http.get<{ data: Entitlement }>('/billing/entitlement'));
+
 export function useEntitlement() {
   return useQuery({
     queryKey: keys.entitlement(),
-    queryFn: () => wrapped(http.get<{ data: Entitlement }>('/billing/entitlement')),
+    queryFn: fetchEntitlement,
     /*
      * Re-asked whenever the app comes back, against the global default.
      * A month bought on another device, or a renewal that landed overnight,
@@ -948,6 +950,29 @@ export type AuthUser = {
   providers?: string[];
 };
 
+/**
+ * Everything a fresh sign-in (password, register, Google, Apple) must do
+ * before the root gate routes.
+ *
+ * The cache still holds the guest's entitlement — usually a denial. Reset it
+ * (observers see a clean loading state, not the stale "no"), then wait for
+ * the account's answer so a paid or tester account is not sent to the
+ * paywall. prefetchQuery never throws: a blip here must not turn a sign-in
+ * the server accepted into an error; the gate will simply ask again.
+ */
+async function refreshAfterSignIn(client: QueryClient) {
+  await restoreOwnedJourney();
+  await client.resetQueries({ queryKey: keys.entitlement() });
+  await client.prefetchQuery({
+    queryKey: keys.entitlement(),
+    queryFn: fetchEntitlement,
+    staleTime: 30 * 1000,
+  });
+  void client.invalidateQueries({
+    predicate: (query) => query.queryKey[0] !== keys.entitlement()[0],
+  });
+}
+
 export function useRegister() {
   const client = useQueryClient();
 
@@ -957,10 +982,7 @@ export function useRegister() {
       await setAuthToken(result.token);
       return result.user;
     },
-    onSuccess: async () => {
-      await restoreOwnedJourney();
-      client.invalidateQueries();
-    },
+    onSuccess: () => refreshAfterSignIn(client),
     /* Screens surface field errors inline; a second system alert stacks badly
        behind the keyboard on small phones. */
   });
@@ -975,18 +997,7 @@ export function useLogin() {
       await setAuthToken(result.token);
       return result.user;
     },
-    onSuccess: async () => {
-      await restoreOwnedJourney();
-      /* Drop the guest denial before the root gate routes, then wait for the
-         signed-in entitlement so a tester / paid account is not sent to the
-         paywall on a stale cache hit. */
-      client.removeQueries({ queryKey: keys.entitlement() });
-      await client.invalidateQueries();
-      await client.fetchQuery({
-        queryKey: keys.entitlement(),
-        queryFn: () => wrapped(http.get<{ data: Entitlement }>('/billing/entitlement')),
-      });
-    },
+    onSuccess: () => refreshAfterSignIn(client),
   });
 }
 
@@ -1038,10 +1049,7 @@ export function useIdentitySignIn() {
       await setAuthToken(result.token);
       return result.user;
     },
-    onSuccess: async () => {
-      await restoreOwnedJourney();
-      client.invalidateQueries();
-    },
+    onSuccess: () => refreshAfterSignIn(client),
   });
 }
 

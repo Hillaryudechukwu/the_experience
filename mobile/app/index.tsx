@@ -7,7 +7,7 @@ import { useSession } from '../src/store/session';
 
 export default function Gate() {
   const { ready, onboarded } = useSession();
-  const { data: entitlement, isLoading, isFetching } = useEntitlement();
+  const { data: entitlement, isLoading } = useEntitlement();
 
   /*
    * Onboarding is free, so it is decided first and without waiting on the
@@ -22,10 +22,10 @@ export default function Gate() {
      showing a paywall to somebody who has paid, are both worse than a
      moment of nothing.
 
-     After sign-in the cache can still hold a guest denial while the paid
-     (or tester) answer is in flight — wait for that fetch before choosing
-     the paywall, or App Review looks "stuck" on a month they already have. */
-  if (!ready || isLoading || (isFetching && !entitlement?.can_use)) {
+     Sign-in resets the cached guest denial (see refreshAfterSignIn), so a
+     stale "no" never reaches here as data — this waits on the fresh answer
+     through isLoading, without flashing on every background refetch. */
+  if (!ready || isLoading) {
     return (
       <Screen scroll={false} contentStyle={{ justifyContent: 'center' }}>
         <Loading />
