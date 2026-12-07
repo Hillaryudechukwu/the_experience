@@ -6,6 +6,7 @@ import {
   biometricLockSupportedOnPlatform,
   getBiometricHardware,
   promptBiometricUnlock,
+  type UnlockResult,
 } from '../lib/biometricLock';
 import { showAlert } from '../lib/alert';
 import { useAppLock } from '../store/appLock';
@@ -37,6 +38,16 @@ export function BiometricLockToggle() {
 
   if (Platform.OS === 'web' || !supported) return null;
 
+  const explainFailure = (result: UnlockResult) => {
+    if (result === 'unavailable') {
+      showAlert(`${label} unavailable`, `Set up ${label} in your device settings first.`);
+    } else if (result === 'lockout') {
+      showAlert(`${label} is locked`, `Too many attempts. Unlock your phone with its passcode, then try again.`);
+    } else if (result === 'failed') {
+      showAlert(`Couldn't confirm it's you`, `Try ${label} again.`);
+    }
+  };
+
   const toggle = async (next: boolean) => {
     if (busy) return;
     setBusy(true);
@@ -44,9 +55,7 @@ export function BiometricLockToggle() {
       if (next) {
         const result = await promptBiometricUnlock(`Turn on ${label} lock for ${BRAND.name}`);
         if (result !== 'success') {
-          if (result === 'unavailable') {
-            showAlert(`${label} unavailable`, `Set up ${label} in your device settings first.`);
-          }
+          explainFailure(result);
           return;
         }
         await setEnabled(true);
@@ -54,7 +63,10 @@ export function BiometricLockToggle() {
       }
 
       const result = await promptBiometricUnlock(`Turn off ${label} lock`);
-      if (result !== 'success') return;
+      if (result !== 'success') {
+        explainFailure(result);
+        return;
+      }
       await setEnabled(false);
     } finally {
       setBusy(false);

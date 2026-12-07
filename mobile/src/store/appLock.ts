@@ -18,7 +18,7 @@ type AppLockState = {
   setEnabled: (enabled: boolean) => Promise<void>;
   lockIfNeeded: () => Promise<void>;
   unlock: () => void;
-  /** Call when the Sanctum token disappears (sign out / delete). */
+  /** Call when the Sanctum token disappears (sign out / delete). Clears the preference too. */
   onSignedOut: () => void;
   noteBackgrounded: () => void;
   noteBecameActive: () => Promise<void>;
@@ -62,7 +62,11 @@ export const useAppLock = create<AppLockState>((set, get) => ({
 
   unlock: () => set({ locked: false }),
 
-  onSignedOut: () => set({ locked: false }),
+  onSignedOut: () => {
+    /* The lock belongs to the session that turned it on. */
+    set({ locked: false, enabled: false });
+    void setBiometricLockEnabled(false).catch(() => undefined);
+  },
 
   noteBackgrounded: () => {
     backgroundedAt = Date.now();

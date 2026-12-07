@@ -6,7 +6,8 @@ import { Platform } from 'react-native';
  * Opt-in app lock (Face ID / fingerprint).
  *
  * Biometrics gate the UI on this device. They do not replace WAYOA sign-in,
- * and they do not keep a session after Sign out — the Sanctum token still does.
+ * and the preference ends with the session: Sign out turns it off, so the
+ * next account on this phone chooses for itself.
  */
 
 export const BIOMETRIC_LOCK_PREF_KEY = 'experience.biometric_lock';
@@ -76,7 +77,15 @@ function biometricLabel(types: LocalAuthentication.AuthenticationType[]): string
   return Platform.OS === 'ios' ? 'Face ID' : 'Biometrics';
 }
 
-export type UnlockResult = 'success' | 'cancelled' | 'unavailable' | 'failed';
+export type UnlockResult = 'success' | 'cancelled' | 'unavailable' | 'lockout' | 'failed';
+
+/* The OS sheet makes iOS report the app as 'inactive'. The privacy cover
+   reads this so it does not blank the screen behind Face ID. */
+let promptsOpen = 0;
+
+export function isBiometricPromptOpen(): boolean {
+  return promptsOpen > 0;
+}
 
 /**
  * Prompts the OS for biometrics (with device passcode as the OS fallback).
@@ -87,6 +96,7 @@ export async function promptBiometricUnlock(reason: string): Promise<UnlockResul
   const hardware = await getBiometricHardware();
   if (!hardware.available || !hardware.enrolled) return 'unavailable';
 
+  promptsOpen += 1;
   try {
     const result = await LocalAuthentication.authenticateAsync({
       promptMessage: reason,
@@ -96,11 +106,23 @@ export async function promptBiometricUnlock(reason: string): Promise<UnlockResul
     });
 
     if (result.success) return 'success';
-    if (result.error === 'user_cancel' || result.error === 'system_cancel' || result.error === 'app_cancel') {
-      return 'cancelled';
+    switch (result.error) {
+      case 'user_cancel':
+      case 'system_cancel':
+      case 'app_cancel':
+        return 'cancelled';
+      case 'lockout':
+        return 'lockout';
+      case 'not_enrolled':
+      case 'not_available':
+      case 'passcode_not_set':
+        return 'unavailable';
+      default:
+        return 'failed';
     }
-    return 'failed';
   } catch {
     return 'failed';
+  } finally {
+    promptsOpen -= 1;
   }
 }
