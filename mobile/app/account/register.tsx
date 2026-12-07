@@ -93,7 +93,7 @@ export default function Register() {
         <Button label={register.isPending ? 'Creating…' : 'Create account'} onPress={submit} disabled={register.isPending} />
         <SocialSignIn
           onSignedIn={() => {
-            router.replace('/(tabs)/you');
+            router.replace('/');
             showAlert('Account created', 'Your guest saves, plans and bookings are now on this account.');
           }}
         />

@@ -20,12 +20,11 @@ export default function Gate() {
 
   /* Never guess. Showing the tabs and snatching them back on a 402, or
      showing a paywall to somebody who has paid, are both worse than a
-     moment of nothing.
-
-     Sign-in resets the cached guest denial (see refreshAfterSignIn), so a
-     stale "no" never reaches here as data. Wait whenever there is no answer
-     yet and one is on its way (isLoading is false for an error state that is
-     refetching), but not on background refetches of an answer we have. */
+     moment of nothing. Sign-in refetches the entitlement before it routes
+     here (afterSignIn in api/hooks), so a guest denial is never read as the
+     signed-in answer. Wait whenever there is no answer yet and one is on its
+     way (isLoading is false for an error state that is refetching), but not
+     on background refetches of an answer we have. */
   if (!ready || isLoading || (entitlement === undefined && isFetching)) {
     return (
       <Screen scroll={false} contentStyle={{ justifyContent: 'center' }}>
@@ -34,7 +33,7 @@ export default function Gate() {
     );
   }
 
-  /* No answer at all (a failed check right after sign-in leaves the query
+  /* No answer at all (a failed check with nothing cached leaves the query
      in error with no data) is not a "no" — do not send somebody who may
      have paid to the paywall on a network blip. */
   if (entitlement === undefined && isError) {
