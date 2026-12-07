@@ -13,6 +13,13 @@ const AUTH_TOKEN_KEY = 'experience.auth_token';
  */
 const INSTALL_MARKER_KEY = 'experience.install_marker';
 
+/**
+ * Set when Sign out could not delete the keychain entry. While it is set a
+ * token found in the keychain is the one the traveller signed out of: it is
+ * not served, and deleting it is tried again on every read.
+ */
+const SIGNED_OUT_KEY = 'experience.auth_signed_out';
+
 type PersistedAuthToken = {
   token: string | null;
   /** False when the keychain could not be read — the answer is a guess. */
@@ -25,9 +32,10 @@ async function readPersistedAuthToken(): Promise<PersistedAuthToken> {
     return { token: await AsyncStorage.getItem(AUTH_TOKEN_KEY), ok: true };
   }
 
-  const [marker, legacy] = await Promise.all([
+  const [marker, legacy, signedOut] = await Promise.all([
     AsyncStorage.getItem(INSTALL_MARKER_KEY),
     AsyncStorage.getItem(AUTH_TOKEN_KEY),
+    AsyncStorage.getItem(SIGNED_OUT_KEY),
   ]);
 
   if (marker === null) {
@@ -48,13 +56,14 @@ async function readPersistedAuthToken(): Promise<PersistedAuthToken> {
 
   let secure: string | null;
   try {
-    secure = await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+    secure = await readSecureToken();
   } catch {
     if (Platform.OS === 'android') {
-      /* Android has no "before first unlock" state for this: a read that
-         throws is an entry the Keystore can no longer decrypt (restored
-         backup, reset key). It never recovers — drop it and carry on as
-         signed out rather than failing every request. */
+      /* Android has no "before first unlock" state for this, and the read
+         was already retried once: an entry that still throws is one the
+         Keystore can no longer decrypt (restored backup, reset key). It
+         never recovers — drop it and carry on as signed out rather than
+         failing every request. */
       try {
         await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
       } catch {
@@ -65,6 +74,12 @@ async function readPersistedAuthToken(): Promise<PersistedAuthToken> {
     /* iOS keychain locked (background launch before first unlock). Serve
        whatever AsyncStorage has and let the next request ask again. */
     return { token: legacy, ok: false };
+  }
+  if (signedOut) {
+    /* A sign-out whose keychain delete failed: never serve that token. */
+    if (secure && !(await deleteSecureToken())) return { token: null, ok: true };
+    await AsyncStorage.removeItem(SIGNED_OUT_KEY).catch(() => undefined);
+    return { token: null, ok: true };
   }
   if (secure) return { token: secure, ok: true };
 
@@ -81,6 +96,28 @@ async function readPersistedAuthToken(): Promise<PersistedAuthToken> {
   return { token: legacy, ok: true };
 }
 
+/** One retry absorbs a transient Keystore / keychain hiccup before we judge. */
+async function readSecureToken(): Promise<string | null> {
+  try {
+    return await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+  } catch {
+    return SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+  }
+}
+
+/** True once the entry is gone; retried once. */
+async function deleteSecureToken(): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
+      return true;
+    } catch {
+      /* try again, then report */
+    }
+  }
+  return false;
+}
+
 async function writePersistedAuthToken(token: string | null): Promise<void> {
   if (Platform.OS === 'web') {
     if (token) await AsyncStorage.setItem(AUTH_TOKEN_KEY, token);
@@ -89,8 +126,10 @@ async function writePersistedAuthToken(token: string | null): Promise<void> {
   }
 
   if (token) {
-    /* This install owns the keychain entry from here on. */
+    /* This install owns the keychain entry from here on, and a fresh
+       sign-in supersedes any sign-out still waiting on the keychain. */
     await AsyncStorage.setItem(INSTALL_MARKER_KEY, '1');
+    await AsyncStorage.removeItem(SIGNED_OUT_KEY);
     try {
       await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
     } catch {
@@ -99,12 +138,10 @@ async function writePersistedAuthToken(token: string | null): Promise<void> {
       await AsyncStorage.setItem(AUTH_TOKEN_KEY, token);
       return;
     }
-  } else {
-    try {
-      await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
-    } catch {
-      /* absent key */
-    }
+  } else if (!(await deleteSecureToken())) {
+    /* The token would come back on the next launch. Remember the sign-out
+       so the read refuses it and keeps trying to delete it. */
+    await AsyncStorage.setItem(SIGNED_OUT_KEY, '1');
   }
   await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
 }

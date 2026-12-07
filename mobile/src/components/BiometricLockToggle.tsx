@@ -17,8 +17,9 @@ import { Divider, T } from './primitives';
 /**
  * Opt-in Face ID / fingerprint lock on You.
  *
- * Hidden on web and when the device has no biometrics. Enabling always proves
- * the hardware first so a dead toggle cannot strand someone on a lock screen.
+ * Hidden on web and when the device has no biometrics (unless the lock is
+ * already on, so it can still be turned off). Enabling always proves the
+ * hardware first so a dead toggle cannot strand someone on a lock screen.
  */
 export function BiometricLockToggle() {
   const colors = useTheme();
@@ -36,7 +37,9 @@ export function BiometricLockToggle() {
     });
   }, []);
 
-  if (Platform.OS === 'web' || !supported) return null;
+  /* Stay visible while the lock is on even if biometrics went away (Face ID
+     reset, fingerprints deleted) — otherwise only signing out turns it off. */
+  if (Platform.OS === 'web' || (!supported && !enabled)) return null;
 
   const explainFailure = (result: UnlockResult) => {
     if (result === 'unavailable') {
@@ -63,7 +66,9 @@ export function BiometricLockToggle() {
       }
 
       const result = await promptBiometricUnlock(`Turn off ${label} lock`);
-      if (result !== 'success') {
+      /* No biometrics left to ask: they are already past the lock, so let
+         them switch it off rather than strand the setting. */
+      if (result !== 'success' && result !== 'unavailable') {
         explainFailure(result);
         return;
       }

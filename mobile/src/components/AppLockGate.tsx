@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Platform, StyleSheet, View } from 'react-native';
+import { AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
+import * as ScreenCapture from 'expo-screen-capture';
 
 import { useLogout } from '../api/hooks';
 import { BRAND } from '../brand';
@@ -24,6 +25,7 @@ import { Button, Gutter, T } from './primitives';
 export function AppLockGate({ children }: { children: React.ReactNode }) {
   const hydrate = useAppLock((s) => s.hydrate);
   const ready = useAppLock((s) => s.ready);
+  const checking = useAppLock((s) => s.checking);
   const locked = useAppLock((s) => s.locked);
   const enabled = useAppLock((s) => s.enabled);
   const away = useAppLock((s) => s.away);
@@ -34,6 +36,18 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void hydrate();
   }, [hydrate]);
+
+  /* Android never reports 'inactive', and 'background' lands after the
+     Recents snapshot, so the privacy cover is too late there. FLAG_SECURE
+     blanks the snapshot instead — it also blocks screenshots, which is the
+     price of the lock the traveller chose. */
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const toggle = enabled
+      ? ScreenCapture.preventScreenCaptureAsync(SCREEN_CAPTURE_KEY)
+      : ScreenCapture.allowScreenCaptureAsync(SCREEN_CAPTURE_KEY);
+    void toggle.catch(() => undefined);
+  }, [enabled]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -59,7 +73,7 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
 
   /* Until the preference is read we cannot know whether to lock, so on a
      device that could lock, nothing behind the gate is shown or tappable. */
-  const pending = !ready && Platform.OS !== 'web';
+  const pending = (!ready || checking) && Platform.OS !== 'web';
   const hidden = locked || pending;
   const covered = pending || (enabled && away && !locked);
 
@@ -81,6 +95,8 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   );
 }
 
+const SCREEN_CAPTURE_KEY = 'app-lock';
+
 /** Plain cover while the lock state is unknown, and in the app switcher. */
 function PrivacyCover() {
   const colors = useTheme();
@@ -98,6 +114,13 @@ function LockOverlay() {
 
   useEffect(() => {
     void getBiometricHardware().then((hw) => setLabel(hw.label));
+  }, []);
+
+  /* Android back would otherwise pop the hidden stack behind the lock.
+     Swallow it; Home still leaves the app. */
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => sub.remove();
   }, []);
 
   const tryUnlock = useCallback(async () => {

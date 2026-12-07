@@ -12,6 +12,12 @@ type AppLockState = {
   ready: boolean;
   enabled: boolean;
   locked: boolean;
+  /**
+   * Re-reading the preference after a background launch or failed hydrate.
+   * The gate covers the app meanwhile, but keeps the lock screen mounted —
+   * unmounting it would fire a second Face ID prompt.
+   */
+  checking: boolean;
   /** App is inactive/backgrounded (app switcher, Control Centre). */
   away: boolean;
   setAway: (away: boolean) => void;
@@ -56,6 +62,7 @@ export const useAppLock = create<AppLockState>((set, get) => ({
   ready: false,
   enabled: false,
   locked: false,
+  checking: false,
   away: false,
 
   setAway: (away) => set({ away }),
@@ -69,12 +76,12 @@ export const useAppLock = create<AppLockState>((set, get) => ({
     recheckOnActive = AppState.currentState === 'background';
     try {
       const enabled = await isBiometricLockEnabled();
-      set({ ready: true, enabled, locked: enabled || get().locked });
+      set({ ready: true, checking: false, enabled, locked: enabled || get().locked });
     } catch {
       /* Do not strand the app behind a blank cover. Show it unlocked for
          now and ask again the next time it comes to the foreground. */
       recheckOnActive = true;
-      set({ ready: true });
+      set({ ready: true, checking: false });
     }
   },
 
@@ -102,8 +109,8 @@ export const useAppLock = create<AppLockState>((set, get) => ({
 
     if (recheckOnActive) {
       recheckOnActive = false;
-      /* Back to "not ready": the gate covers the app until we know. */
-      set({ ready: false });
+      /* The gate covers the app until we know. */
+      set({ checking: true });
       void get().hydrate();
       return;
     }
