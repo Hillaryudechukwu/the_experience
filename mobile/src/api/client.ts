@@ -139,10 +139,13 @@ async function writePersistedAuthToken(token: string | null): Promise<void> {
       await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
     } catch {
       /* A sign-in the server accepted must not fail on the keychain. Park it
-         in AsyncStorage; the next launch lifts it into the keychain. Any
-         signed-out flag stays: the keychain may still hold the token that
-         was signed out of, and the flag is what keeps it from winning. */
+         in AsyncStorage; the next launch lifts it into the keychain. An
+         older token may still be in the keychain (an earlier session never
+         signed out of) and the read prefers the keychain — remove it, or if
+         that fails too, set the signed-out flag so this token wins. Any flag
+         already set stays for the same reason. */
       await AsyncStorage.setItem(AUTH_TOKEN_KEY, token);
+      if (!(await deleteSecureToken())) await AsyncStorage.setItem(SIGNED_OUT_KEY, '1');
       return;
     }
     /* The keychain now holds this sign-in, so a pending sign-out is moot. */

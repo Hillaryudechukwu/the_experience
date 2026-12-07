@@ -51,12 +51,17 @@ let recheckOnActive = false;
  * which could fail or lag, stands between resuming and locking.
  */
 /**
- * Whether app content must be hidden right now: locked, or in the app
- * switcher with the lock on. Native modals (Sheet) live in their own window
+ * Whether app content must be hidden right now: lock state not yet known,
+ * locked, or in the app switcher with the lock on. Native modals (Sheet) live in their own window
  * above the gate's overlay, so they read this and hide themselves.
  */
-export const selectShouldHideContent = (s: Pick<AppLockState, 'locked' | 'enabled' | 'away'>) =>
-  s.locked || (s.enabled && s.away);
+export const selectShouldHideContent = (
+  s: Pick<AppLockState, 'ready' | 'checking' | 'locked' | 'enabled' | 'away'>,
+) =>
+  /* Mirrors AppLockGate's cover: unknown lock state (native only) hides too. */
+  (biometricLockSupportedOnPlatform() && (!s.ready || s.checking)) ||
+  s.locked ||
+  (s.enabled && s.away);
 
 export const useAppLock = create<AppLockState>((set, get) => ({
   ready: false,
