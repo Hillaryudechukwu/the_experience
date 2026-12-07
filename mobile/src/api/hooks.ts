@@ -958,7 +958,8 @@ export type AuthUser = {
  * (observers see a clean loading state, not the stale "no"), then wait for
  * the account's answer so a paid or tester account is not sent to the
  * paywall. prefetchQuery never throws: a blip here must not turn a sign-in
- * the server accepted into an error; the gate will simply ask again.
+ * the server accepted into an error. The gate then shows a retry instead of
+ * routing on a missing answer.
  */
 async function refreshAfterSignIn(client: QueryClient) {
   await restoreOwnedJourney();

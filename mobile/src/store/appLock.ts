@@ -1,6 +1,6 @@
+import { AppState } from 'react-native';
 import { create } from 'zustand';
 
-import { getAuthToken } from '../api/client';
 import {
   BIOMETRIC_LOCK_IDLE_MS,
   biometricLockSupportedOnPlatform,
@@ -12,20 +12,35 @@ type AppLockState = {
   ready: boolean;
   enabled: boolean;
   locked: boolean;
-  /** Hydrate preference + decide cold-start lock. */
+  /** Hydrate preference + decide cold-start lock. Never rejects. */
   hydrate: () => Promise<void>;
   /** Preference only — does not lock the open session. */
   setEnabled: (enabled: boolean) => Promise<void>;
-  lockIfNeeded: () => Promise<void>;
   unlock: () => void;
   /** Call when the Sanctum token disappears (sign out / delete). Clears the preference too. */
   onSignedOut: () => void;
   noteBackgrounded: () => void;
-  noteBecameActive: () => Promise<void>;
+  /**
+   * Call on 'active'. Any lock it decides is set before it returns, so the
+   * caller can drop its privacy cover in the same render without a flash.
+   */
+  noteBecameActive: () => void;
 };
 
 let backgroundedAt: number | null = null;
 
+/*
+ * Set when the last hydrate could not be trusted: it failed, or it ran while
+ * the app was launched in the background (push after a reboot, before first
+ * unlock), when iOS may refuse to read storage. The first 'active' re-asks.
+ */
+let recheckOnActive = false;
+
+/*
+ * The preference alone decides. Sign out and account deletion clear it, so
+ * "enabled" already means a signed-in traveller turned it on — no token read,
+ * which could fail or lag, stands between resuming and locking.
+ */
 export const useAppLock = create<AppLockState>((set, get) => ({
   ready: false,
   enabled: false,
@@ -37,27 +52,22 @@ export const useAppLock = create<AppLockState>((set, get) => ({
       return;
     }
 
-    const enabled = await isBiometricLockEnabled();
-    const token = await getAuthToken();
-    set({
-      ready: true,
-      enabled,
-      locked: enabled && !!token,
-    });
+    recheckOnActive = AppState.currentState === 'background';
+    try {
+      const enabled = await isBiometricLockEnabled();
+      set({ ready: true, enabled, locked: enabled || get().locked });
+    } catch {
+      /* Do not strand the app behind a blank cover. Show it unlocked for
+         now and ask again the next time it comes to the foreground. */
+      recheckOnActive = true;
+      set({ ready: true });
+    }
   },
 
   setEnabled: async (enabled) => {
     await setBiometricLockEnabled(enabled);
     set({ enabled });
     if (!enabled) set({ locked: false });
-  },
-
-  lockIfNeeded: async () => {
-    const enabled = get().enabled || (await isBiometricLockEnabled());
-    const token = await getAuthToken();
-    if (enabled && token && biometricLockSupportedOnPlatform()) {
-      set({ enabled: true, locked: true });
-    }
   },
 
   unlock: () => set({ locked: false }),
@@ -72,11 +82,20 @@ export const useAppLock = create<AppLockState>((set, get) => ({
     backgroundedAt = Date.now();
   },
 
-  noteBecameActive: async () => {
+  noteBecameActive: () => {
     const away = backgroundedAt;
     backgroundedAt = null;
+
+    if (recheckOnActive) {
+      recheckOnActive = false;
+      /* Back to "not ready": the gate covers the app until we know. */
+      set({ ready: false });
+      void get().hydrate();
+      return;
+    }
+
     if (away === null) return;
     if (Date.now() - away < BIOMETRIC_LOCK_IDLE_MS) return;
-    await get().lockIfNeeded();
+    if (get().enabled) set({ locked: true });
   },
 }));

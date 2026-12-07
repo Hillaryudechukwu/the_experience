@@ -46,8 +46,10 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
         noteBackgrounded();
       }
       if (next === 'active') {
+        /* Lock (or re-cover) first; both updates land in one render, so the
+           app is never shown between the cover and the lock screen. */
+        noteBecameActive();
         setAway(false);
-        void noteBecameActive();
       }
     });
 

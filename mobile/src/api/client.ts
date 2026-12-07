@@ -50,8 +50,20 @@ async function readPersistedAuthToken(): Promise<PersistedAuthToken> {
   try {
     secure = await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
   } catch {
-    /* Keychain locked (background launch before first unlock) or a broken
-       Keystore. Serve whatever AsyncStorage has and let the caller retry. */
+    if (Platform.OS === 'android') {
+      /* Android has no "before first unlock" state for this: a read that
+         throws is an entry the Keystore can no longer decrypt (restored
+         backup, reset key). It never recovers — drop it and carry on as
+         signed out rather than failing every request. */
+      try {
+        await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
+      } catch {
+        /* nothing more to do */
+      }
+      return { token: legacy, ok: true };
+    }
+    /* iOS keychain locked (background launch before first unlock). Serve
+       whatever AsyncStorage has and let the next request ask again. */
     return { token: legacy, ok: false };
   }
   if (secure) return { token: secure, ok: true };
