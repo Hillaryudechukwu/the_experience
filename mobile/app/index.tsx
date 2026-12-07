@@ -7,7 +7,7 @@ import { useSession } from '../src/store/session';
 
 export default function Gate() {
   const { ready, onboarded } = useSession();
-  const { data: entitlement, isLoading, isFetching } = useEntitlement();
+  const { data: entitlement, isLoading } = useEntitlement();
 
   /*
    * Onboarding is free, so it is decided first and without waiting on the
@@ -20,12 +20,10 @@ export default function Gate() {
 
   /* Never guess. Showing the tabs and snatching them back on a 402, or
      showing a paywall to somebody who has paid, are both worse than a
-     moment of nothing.
-
-     After sign-in the cache can still hold a guest denial while the paid
-     (or tester) answer is in flight — wait for that fetch before choosing
-     the paywall, or App Review looks "stuck" on a month they already have. */
-  if (!ready || isLoading || (isFetching && !entitlement?.can_use)) {
+     moment of nothing. Sign-in refetches the entitlement before it routes
+     here (afterSignIn in api/hooks), so a guest denial is never read as the
+     signed-in answer. */
+  if (!ready || isLoading) {
     return (
       <Screen scroll={false} contentStyle={{ justifyContent: 'center' }}>
         <Loading />
