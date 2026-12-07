@@ -76,10 +76,12 @@ async function readPersistedAuthToken(): Promise<PersistedAuthToken> {
     return { token: legacy, ok: false };
   }
   if (signedOut) {
-    /* A sign-out whose keychain delete failed: never serve that token. */
-    if (secure && !(await deleteSecureToken())) return { token: null, ok: true };
-    await AsyncStorage.removeItem(SIGNED_OUT_KEY).catch(() => undefined);
-    return { token: null, ok: true };
+    /* A sign-out whose keychain delete failed: never serve that token. Any
+       AsyncStorage token is a later sign-in that could not reach the
+       keychain either — that one is current. */
+    const cleared = !secure || (await deleteSecureToken());
+    if (cleared) await AsyncStorage.removeItem(SIGNED_OUT_KEY).catch(() => undefined);
+    return { token: legacy, ok: true };
   }
   if (secure) return { token: secure, ok: true };
 
@@ -96,8 +98,13 @@ async function readPersistedAuthToken(): Promise<PersistedAuthToken> {
   return { token: legacy, ok: true };
 }
 
-/** One retry absorbs a transient Keystore / keychain hiccup before we judge. */
+/**
+ * On Android one retry absorbs a transient Keystore hiccup before a failure
+ * is judged permanent. iOS failures here are a locked keychain, which an
+ * immediate retry cannot change — the next request asks again anyway.
+ */
 async function readSecureToken(): Promise<string | null> {
+  if (Platform.OS !== 'android') return SecureStore.getItemAsync(AUTH_TOKEN_KEY);
   try {
     return await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
   } catch {
@@ -126,18 +133,20 @@ async function writePersistedAuthToken(token: string | null): Promise<void> {
   }
 
   if (token) {
-    /* This install owns the keychain entry from here on, and a fresh
-       sign-in supersedes any sign-out still waiting on the keychain. */
+    /* This install owns the keychain entry from here on. */
     await AsyncStorage.setItem(INSTALL_MARKER_KEY, '1');
-    await AsyncStorage.removeItem(SIGNED_OUT_KEY);
     try {
       await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
     } catch {
       /* A sign-in the server accepted must not fail on the keychain. Park it
-         in AsyncStorage; the next launch lifts it into the keychain. */
+         in AsyncStorage; the next launch lifts it into the keychain. Any
+         signed-out flag stays: the keychain may still hold the token that
+         was signed out of, and the flag is what keeps it from winning. */
       await AsyncStorage.setItem(AUTH_TOKEN_KEY, token);
       return;
     }
+    /* The keychain now holds this sign-in, so a pending sign-out is moot. */
+    await AsyncStorage.removeItem(SIGNED_OUT_KEY);
   } else if (!(await deleteSecureToken())) {
     /* The token would come back on the next launch. Remember the sign-out
        so the read refuses it and keeps trying to delete it. */
