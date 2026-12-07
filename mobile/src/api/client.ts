@@ -1,9 +1,52 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
 const GUEST_TOKEN_KEY = 'experience.guest_token';
 const AUTH_TOKEN_KEY = 'experience.auth_token';
+
+/** Auth tokens belong in the keychain / Keystore on device; AsyncStorage on web. */
+async function readPersistedAuthToken(): Promise<string | null> {
+  if (Platform.OS === 'web') {
+    return AsyncStorage.getItem(AUTH_TOKEN_KEY);
+  }
+
+  const secure = await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+  if (secure) return secure;
+
+  /* Older builds kept the Sanctum token in AsyncStorage — lift it once. */
+  const legacy = await AsyncStorage.getItem(AUTH_TOKEN_KEY);
+  if (!legacy) return null;
+
+  try {
+    await SecureStore.setItemAsync(AUTH_TOKEN_KEY, legacy);
+  } catch {
+    /* Keep serving the in-memory / legacy value if the keychain write fails. */
+    return legacy;
+  }
+  await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
+  return legacy;
+}
+
+async function writePersistedAuthToken(token: string | null): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (token) await AsyncStorage.setItem(AUTH_TOKEN_KEY, token);
+    else await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
+    return;
+  }
+
+  if (token) {
+    await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
+  } else {
+    try {
+      await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
+    } catch {
+      /* absent key */
+    }
+  }
+  await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
+}
 
 const FALLBACK_API_URL = 'http://127.0.0.1:8099/api';
 
@@ -93,7 +136,7 @@ async function hydrate() {
   if (hydrated) return;
   const [g, a] = await Promise.all([
     AsyncStorage.getItem(GUEST_TOKEN_KEY),
-    AsyncStorage.getItem(AUTH_TOKEN_KEY),
+    readPersistedAuthToken(),
   ]);
   guestToken = g;
   authToken = a;
@@ -102,7 +145,7 @@ async function hydrate() {
 
 export async function setAuthToken(token: string | null) {
   authToken = token;
-  token ? await AsyncStorage.setItem(AUTH_TOKEN_KEY, token) : await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
+  await writePersistedAuthToken(token);
 }
 
 export async function getAuthToken() {
@@ -121,7 +164,10 @@ export async function getAuthToken() {
 export async function clearIdentity() {
   authToken = null;
   guestToken = null;
-  await AsyncStorage.multiRemove([AUTH_TOKEN_KEY, GUEST_TOKEN_KEY]);
+  await Promise.all([
+    writePersistedAuthToken(null),
+    AsyncStorage.removeItem(GUEST_TOKEN_KEY),
+  ]);
 }
 
 export class ApiError extends Error {

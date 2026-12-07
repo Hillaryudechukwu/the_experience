@@ -13,6 +13,7 @@ import {
   useUpdateProfile,
 } from '../../src/api/hooks';
 import { Avatar } from '../../src/components/Avatar';
+import { BiometricLockToggle } from '../../src/components/BiometricLockToggle';
 import { Icon, type IconName } from '../../src/components/Icon';
 import { Button, Card, CardPress, Chip, Divider, Gutter, LoadFailure, Loading, Note, Row, Screen, SectionHeader, T } from '../../src/components/primitives';
 import { confirmAction, showAlert } from '../../src/lib/alert';
@@ -322,6 +323,7 @@ export default function You() {
         <Card>
           {!profile.is_guest ? (
             <>
+              <BiometricLockToggle />
               <LinkRow
                 icon="close"
                 label="Sign out"

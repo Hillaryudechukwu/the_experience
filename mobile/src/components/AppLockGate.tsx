@@ -1,0 +1,156 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Platform, StyleSheet, View } from 'react-native';
+import { useRouter } from 'expo-router';
+
+import { useLogout } from '../api/hooks';
+import { BRAND } from '../brand';
+import {
+  getBiometricHardware,
+  promptBiometricUnlock,
+} from '../lib/biometricLock';
+import { confirmAction, showAlert } from '../lib/alert';
+import { useAppLock } from '../store/appLock';
+import { space, useTheme } from '../theme';
+import { WayoaLogo } from './WayoaLogo';
+import { Button, Gutter, T } from './primitives';
+
+/**
+ * Device app lock overlay.
+ *
+ * Renders above the product when a signed-in traveller has opted in. The
+ * Sanctum token stays on the device; biometrics only reveal the UI.
+ */
+export function AppLockGate({ children }: { children: React.ReactNode }) {
+  const hydrate = useAppLock((s) => s.hydrate);
+  const ready = useAppLock((s) => s.ready);
+  const locked = useAppLock((s) => s.locked);
+  const noteBackgrounded = useAppLock((s) => s.noteBackgrounded);
+  const noteBecameActive = useAppLock((s) => s.noteBecameActive);
+
+  useEffect(() => {
+    void hydrate();
+  }, [hydrate]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'background') noteBackgrounded();
+      if (next === 'active') void noteBecameActive();
+    });
+
+    return () => sub.remove();
+  }, [noteBackgrounded, noteBecameActive]);
+
+  return (
+    <View style={styles.fill}>
+      <View style={styles.fill} pointerEvents={locked ? 'none' : 'auto'}>
+        {children}
+      </View>
+      {ready && locked ? <LockOverlay /> : null}
+    </View>
+  );
+}
+
+function LockOverlay() {
+  const colors = useTheme();
+  const router = useRouter();
+  const unlock = useAppLock((s) => s.unlock);
+  const logout = useLogout();
+  const [label, setLabel] = useState('Biometrics');
+  const [busy, setBusy] = useState(false);
+  const prompted = useRef(false);
+
+  useEffect(() => {
+    void getBiometricHardware().then((hw) => setLabel(hw.label));
+  }, []);
+
+  const tryUnlock = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await promptBiometricUnlock(`Unlock ${BRAND.name}`);
+      if (result === 'success') {
+        unlock();
+        return;
+      }
+      if (result === 'unavailable') {
+        showAlert(
+          `${label} unavailable`,
+          `Turn on ${label} in your device settings, or sign in with your password.`,
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, label, unlock]);
+
+  useEffect(() => {
+    if (prompted.current) return;
+    prompted.current = true;
+    void tryUnlock();
+  }, [tryUnlock]);
+
+  const usePasswordInstead = () => {
+    confirmAction(
+      'Sign in with password?',
+      'This signs you out on this phone so you can enter your WAYOA password.',
+      {
+        confirmLabel: 'Sign out',
+        cancelLabel: 'Stay locked',
+        destructive: true,
+        onConfirm: async () => {
+          try {
+            await logout.mutateAsync();
+            unlock();
+            router.replace('/account/login');
+          } catch {
+            /* hook alerts */
+          }
+        },
+      },
+    );
+  };
+
+  return (
+    <View
+      accessibilityViewIsModal
+      style={[styles.overlay, { backgroundColor: colors.background.base }]}
+    >
+      <Gutter style={styles.content}>
+        <WayoaLogo variant="full" size="md" />
+        <T variant="displayL">{BRAND.name} is locked</T>
+        <T variant="body" color={colors.text.secondary}>
+          Use {label} to open your trips on this phone. Your account stays signed in.
+        </T>
+        <Button
+          label={busy ? 'Waiting…' : `Unlock with ${label}`}
+          size="large"
+          onPress={() => void tryUnlock()}
+          disabled={busy || logout.isPending}
+        />
+        <Button
+          label="Sign in with password instead"
+          tone="secondary"
+          onPress={usePasswordInstead}
+          disabled={busy || logout.isPending}
+        />
+      </Gutter>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  overlay: {
+    ...StyleSheet.absoluteFill,
+    zIndex: 1000,
+    elevation: 1000,
+  },
+  content: {
+    flex: 1,
+    justifyContent: 'center',
+    gap: space.md,
+    paddingBottom: space.xxl,
+  },
+});

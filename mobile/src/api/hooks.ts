@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { ApiError, clearIdentity, http, setAuthToken } from './client';
+import { useAppLock } from '../store/appLock';
 import { showAlert } from '../lib/alert';
 import type {
   AssistantReply,
@@ -503,6 +504,7 @@ export function useDeleteAccount() {
       ),
     onSuccess: async () => {
       await clearIdentity();
+      useAppLock.getState().onSignedOut();
       client.clear();
     },
   });
@@ -1059,6 +1061,7 @@ export function useLogout() {
         /* the token is about to be forgotten either way */
       }
       await clearIdentity();
+      useAppLock.getState().onSignedOut();
       /*
        * The journey stays on the account. This device is about to be a new
        * guest, and the id in the session is the account's — the next read
