@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { isCancelledError, keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { ApiError, clearIdentity, http, setAuthToken } from './client';
 import { showAlert } from '../lib/alert';
@@ -957,17 +957,32 @@ export type AuthUser = {
  * A guest fetch still in flight is cancelled first, or the fetch below would
  * join it and hand back the guest answer. If the fresh fetch fails, sign-in
  * has still worked: the stale denial is reset to "unknown" so the gate waits
- * for the next answer rather than routing on it.
+ * for the next answer rather than routing on it. A cancelled fetch is not a
+ * failure: something else (the 402 handler's invalidate) started a newer one
+ * with the same token, so the cache is left to that.
+ *
+ * The journey and the entitlement are independent reads, so they are asked
+ * together; the rest of the cache is invalidated once the journey ids it is
+ * keyed by are restored.
  */
 async function afterSignIn(client: ReturnType<typeof useQueryClient>) {
-  await restoreOwnedJourney();
-  void client.invalidateQueries({ predicate: (query) => query.queryKey[0] !== keys.entitlement()[0] });
-  await client.cancelQueries({ queryKey: keys.entitlement() });
-  try {
-    await client.fetchQuery({ ...entitlementQuery(), staleTime: 0 });
-  } catch {
-    void client.resetQueries({ queryKey: keys.entitlement() }).catch(() => undefined);
-  }
+  const refreshEntitlement = async () => {
+    await client.cancelQueries({ queryKey: keys.entitlement() });
+    try {
+      await client.fetchQuery({ ...entitlementQuery(), staleTime: 0 });
+    } catch (cause) {
+      if (isCancelledError(cause)) return;
+      void client.resetQueries({ queryKey: keys.entitlement() }).catch(() => undefined);
+    }
+  };
+
+  await Promise.all([
+    restoreOwnedJourney().then(() => {
+      /* Not awaited: routing should not wait on every screen's data. */
+      void client.invalidateQueries({ predicate: (query) => query.queryKey[0] !== keys.entitlement()[0] });
+    }),
+    refreshEntitlement(),
+  ]);
 }
 
 export function useRegister() {

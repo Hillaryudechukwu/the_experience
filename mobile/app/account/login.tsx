@@ -84,7 +84,7 @@ export default function Login() {
           tone="tertiary"
           onPress={() => router.push('/account/forgot-password')}
         />
-        <SocialSignIn onSignedIn={() => router.replace('/(tabs)/you')} />
+        <SocialSignIn onSignedIn={() => router.replace('/')} />
         <Button label="Create an account" tone="tertiary" onPress={() => router.replace('/account/register')} />
         <Button label="Back" tone="secondary" onPress={goBack} />
       </Gutter>
