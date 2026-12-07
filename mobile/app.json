@@ -17,6 +17,7 @@
       ],
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Your location is used only to work out what is worth doing near you right now. You can decline and pick a city instead.",
+        "NSFaceIDUsageDescription": "WAYOA uses Face ID to unlock the app on this device when you turn on app lock.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -48,7 +49,13 @@
       ],
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION"
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ],
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES"
       ]
     },
     "web": {
@@ -99,6 +106,13 @@
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true
           }
+        }
+      ],
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "WAYOA uses Face ID to unlock the app on this device when you turn on app lock."
         }
       ]
     ],

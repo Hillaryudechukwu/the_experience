@@ -1,9 +1,162 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
 const GUEST_TOKEN_KEY = 'experience.guest_token';
 const AUTH_TOKEN_KEY = 'experience.auth_token';
+
+/**
+ * Lives in AsyncStorage, which an uninstall wipes. The iOS keychain does not:
+ * without this, a reinstall would wake up signed in to the last account while
+ * its lock preference, onboarding and guest token are all gone.
+ */
+const INSTALL_MARKER_KEY = 'experience.install_marker';
+
+/**
+ * Set when Sign out could not delete the keychain entry. While it is set a
+ * token found in the keychain is the one the traveller signed out of: it is
+ * not served, and deleting it is tried again on every read.
+ */
+const SIGNED_OUT_KEY = 'experience.auth_signed_out';
+
+type PersistedAuthToken = {
+  token: string | null;
+  /** False when the keychain could not be read — the answer is a guess. */
+  ok: boolean;
+};
+
+/** Auth tokens belong in the keychain / Keystore on device; AsyncStorage on web. */
+async function readPersistedAuthToken(): Promise<PersistedAuthToken> {
+  if (Platform.OS === 'web') {
+    return { token: await AsyncStorage.getItem(AUTH_TOKEN_KEY), ok: true };
+  }
+
+  const [marker, legacy, signedOut] = await Promise.all([
+    AsyncStorage.getItem(INSTALL_MARKER_KEY),
+    AsyncStorage.getItem(AUTH_TOKEN_KEY),
+    AsyncStorage.getItem(SIGNED_OUT_KEY),
+  ]);
+
+  if (marker === null) {
+    /* First launch of this install (or the first keychain build). Anything
+       already in the keychain was left by a previous install — forget it.
+       An upgrade's token is still in AsyncStorage and is lifted below. */
+    try {
+      await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
+    } catch {
+      /* absent key, or keychain unavailable — the read below decides */
+    }
+    try {
+      await AsyncStorage.setItem(INSTALL_MARKER_KEY, '1');
+    } catch {
+      /* try again next launch */
+    }
+  }
+
+  let secure: string | null;
+  try {
+    secure = await readSecureToken();
+  } catch {
+    if (Platform.OS === 'android') {
+      /* Android has no "before first unlock" state for this, and the read
+         was already retried once: an entry that still throws is one the
+         Keystore can no longer decrypt (restored backup, reset key). It
+         never recovers — drop it and carry on as signed out rather than
+         failing every request. */
+      try {
+        await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
+      } catch {
+        /* nothing more to do */
+      }
+      return { token: legacy, ok: true };
+    }
+    /* iOS keychain locked (background launch before first unlock). Serve
+       whatever AsyncStorage has and let the next request ask again. */
+    return { token: legacy, ok: false };
+  }
+  if (signedOut) {
+    /* A sign-out whose keychain delete failed: never serve that token. Any
+       AsyncStorage token is a later sign-in that could not reach the
+       keychain either — that one is current. */
+    const cleared = !secure || (await deleteSecureToken());
+    if (cleared) await AsyncStorage.removeItem(SIGNED_OUT_KEY).catch(() => undefined);
+    return { token: legacy, ok: true };
+  }
+  if (secure) return { token: secure, ok: true };
+
+  /* Older builds kept the Sanctum token in AsyncStorage — lift it once. */
+  if (!legacy) return { token: null, ok: true };
+
+  try {
+    await SecureStore.setItemAsync(AUTH_TOKEN_KEY, legacy);
+  } catch {
+    /* Keep serving the legacy value if the keychain write fails. */
+    return { token: legacy, ok: true };
+  }
+  await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
+  return { token: legacy, ok: true };
+}
+
+/**
+ * On Android one retry absorbs a transient Keystore hiccup before a failure
+ * is judged permanent. iOS failures here are a locked keychain, which an
+ * immediate retry cannot change — the next request asks again anyway.
+ */
+async function readSecureToken(): Promise<string | null> {
+  if (Platform.OS !== 'android') return SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+  try {
+    return await SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+  } catch {
+    return SecureStore.getItemAsync(AUTH_TOKEN_KEY);
+  }
+}
+
+/** True once the entry is gone; retried once. */
+async function deleteSecureToken(): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await SecureStore.deleteItemAsync(AUTH_TOKEN_KEY);
+      return true;
+    } catch {
+      /* try again, then report */
+    }
+  }
+  return false;
+}
+
+async function writePersistedAuthToken(token: string | null): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (token) await AsyncStorage.setItem(AUTH_TOKEN_KEY, token);
+    else await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
+    return;
+  }
+
+  if (token) {
+    /* This install owns the keychain entry from here on. */
+    await AsyncStorage.setItem(INSTALL_MARKER_KEY, '1');
+    try {
+      await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
+    } catch {
+      /* A sign-in the server accepted must not fail on the keychain. Park it
+         in AsyncStorage; the next launch lifts it into the keychain. An
+         older token may still be in the keychain (an earlier session never
+         signed out of) and the read prefers the keychain — remove it, or if
+         that fails too, set the signed-out flag so this token wins. Any flag
+         already set stays for the same reason. */
+      await AsyncStorage.setItem(AUTH_TOKEN_KEY, token);
+      if (!(await deleteSecureToken())) await AsyncStorage.setItem(SIGNED_OUT_KEY, '1');
+      return;
+    }
+    /* The keychain now holds this sign-in, so a pending sign-out is moot. */
+    await AsyncStorage.removeItem(SIGNED_OUT_KEY);
+  } else if (!(await deleteSecureToken())) {
+    /* The token would come back on the next launch. Remember the sign-out
+       so the read refuses it and keeps trying to delete it. */
+    await AsyncStorage.setItem(SIGNED_OUT_KEY, '1');
+  }
+  await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
+}
 
 const FALLBACK_API_URL = 'http://127.0.0.1:8099/api';
 
@@ -93,16 +246,22 @@ async function hydrate() {
   if (hydrated) return;
   const [g, a] = await Promise.all([
     AsyncStorage.getItem(GUEST_TOKEN_KEY),
-    AsyncStorage.getItem(AUTH_TOKEN_KEY),
+    readPersistedAuthToken(),
   ]);
   guestToken = g;
-  authToken = a;
-  hydrated = true;
+  if (a.ok) {
+    authToken = a.token;
+    hydrated = true;
+  } else {
+    /* Keychain unreadable: keep any token already in memory, and leave
+       hydrated false so the next request asks the keychain again. */
+    authToken = authToken ?? a.token;
+  }
 }
 
 export async function setAuthToken(token: string | null) {
   authToken = token;
-  token ? await AsyncStorage.setItem(AUTH_TOKEN_KEY, token) : await AsyncStorage.removeItem(AUTH_TOKEN_KEY);
+  await writePersistedAuthToken(token);
 }
 
 export async function getAuthToken() {
@@ -121,7 +280,10 @@ export async function getAuthToken() {
 export async function clearIdentity() {
   authToken = null;
   guestToken = null;
-  await AsyncStorage.multiRemove([AUTH_TOKEN_KEY, GUEST_TOKEN_KEY]);
+  await Promise.all([
+    writePersistedAuthToken(null),
+    AsyncStorage.removeItem(GUEST_TOKEN_KEY),
+  ]);
 }
 
 export class ApiError extends Error {

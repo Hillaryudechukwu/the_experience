@@ -2,6 +2,7 @@ import React from 'react';
 import { Modal, Pressable, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { selectShouldHideContent, useAppLock } from '../store/appLock';
 import { elevation, radius, space, useTheme } from '../theme';
 import { Icon } from './Icon';
 import { Row, T } from './primitives';
@@ -28,9 +29,14 @@ export function Sheet({
   maxHeight?: number | `${number}%`;
 }) {
   const colors = useTheme();
+  /* A Modal is its own native window, above AppLockGate's overlay and
+     privacy cover — so it steps aside while the app is locked or in the app
+     switcher. The caller's `visible` is untouched: the sheet comes back once
+     the traveller unlocks. */
+  const hiddenByLock = useAppLock(selectShouldHideContent);
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
+    <Modal visible={visible && !hiddenByLock} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
       <View style={{ flex: 1, backgroundColor: colors.scrim, justifyContent: 'flex-end' }}>
         <Pressable
           accessibilityRole="button"

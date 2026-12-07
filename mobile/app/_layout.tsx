@@ -17,6 +17,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useColorScheme } from 'react-native';
 
 import { BRAND, brandDocumentTitle } from '../src/brand';
+import { AppLockGate } from '../src/components/AppLockGate';
 import { WayoaLogo } from '../src/components/WayoaLogo';
 import { colorModes } from '../src/design/tokens';
 import { ApiError } from '../src/api/client';
@@ -119,24 +120,26 @@ export default function RootLayout() {
           <meta property="og:type" content="website" />
           <meta name="theme-color" content={colorModes.light.brand.midnight} />
         </Head>
-        <SubscriptionWatch />
-        <PushNavigationWatch />
-        <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            animation: 'slide_from_right',
-            contentStyle: { backgroundColor: colors.background.base },
-          }}
-        >
-          <Stack.Screen name="index" />
-          <Stack.Screen name="onboarding" />
-          <Stack.Screen name="(tabs)" />
-          <Stack.Screen name="experience/[id]" />
-          <Stack.Screen name="account/notifications" />
-          <Stack.Screen name="guide" options={{ animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="search" options={{ animation: 'fade' }} />
-        </Stack>
+        <AppLockGate>
+          <SubscriptionWatch />
+          <PushNavigationWatch />
+          <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              animation: 'slide_from_right',
+              contentStyle: { backgroundColor: colors.background.base },
+            }}
+          >
+            <Stack.Screen name="index" />
+            <Stack.Screen name="onboarding" />
+            <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="experience/[id]" />
+            <Stack.Screen name="account/notifications" />
+            <Stack.Screen name="guide" options={{ animation: 'slide_from_bottom' }} />
+            <Stack.Screen name="search" options={{ animation: 'fade' }} />
+          </Stack>
+        </AppLockGate>
       </SafeAreaProvider>
     </QueryClientProvider>
   );
