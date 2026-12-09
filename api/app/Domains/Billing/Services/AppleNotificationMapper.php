@@ -32,8 +32,8 @@ class AppleNotificationMapper
         $type = (string) ($payload['notificationType'] ?? '');
         $subtype = (string) ($payload['subtype'] ?? '');
         $data = $payload['data'] ?? [];
-        $transaction = $data['signedTransactionInfo'] ?? [];
-        $renewal = $data['signedRenewalInfo'] ?? [];
+        $transaction = $this->claims($data['signedTransactionInfo'] ?? []);
+        $renewal = $this->claims($data['signedRenewalInfo'] ?? []);
 
         $originalTransactionId = (string) ($transaction['originalTransactionId'] ?? '');
 
@@ -88,5 +88,28 @@ class AppleNotificationMapper
             type: $type.($subtype !== '' ? '.'.$subtype : ''),
             payload: $payload,
         );
+    }
+
+    /**
+     * Apple nests the transaction and renewal as JWS strings of their own.
+     * They sit inside the payload whose signature has already been checked,
+     * so reading their claims trusts nothing the outer signature did not.
+     */
+    private function claims(mixed $value): array
+    {
+        if (is_array($value)) {
+            return $value;
+        }
+
+        $parts = is_string($value) ? explode('.', $value) : [];
+
+        if (count($parts) !== 3) {
+            return [];
+        }
+
+        $json = base64_decode(strtr($parts[1], '-_', '+/'), true);
+        $decoded = $json === false ? null : json_decode($json, true);
+
+        return is_array($decoded) ? $decoded : [];
     }
 }

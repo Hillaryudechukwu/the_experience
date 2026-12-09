@@ -120,6 +120,38 @@ class StoreNotificationTest extends TestCase
         $this->assertTrue($subscription->canUse(CarbonImmutable::parse('2026-10-20T00:00:00Z')));
     }
 
+    /** Apple delivers the transaction and renewal as nested JWS strings, not objects. */
+    public function test_apple_nested_signed_transaction_and_renewal_are_read(): void
+    {
+        $jws = fn (array $claims): string => 'eyJhbGciOiJFUzI1NiJ9.'
+            .rtrim(strtr(base64_encode(json_encode($claims)), '+/', '-_'), '=')
+            .'.c2ln';
+
+        $subscription = $this->subscribed(['auto_renew' => false]);
+        $before = $subscription->paid_until;
+
+        $this->applyApple([
+            'notificationType' => 'SUBSCRIBED',
+            'subtype' => 'INITIAL_BUY',
+            'notificationUUID' => 'uuid-nested',
+            'data' => [
+                'environment' => 'Production',
+                'signedTransactionInfo' => $jws([
+                    'originalTransactionId' => self::TXN,
+                    'productId' => 'wayoa.monthly',
+                    'expiresDate' => CarbonImmutable::parse('2026-12-01T00:00:00Z')->getTimestampMs(),
+                ]),
+                'signedRenewalInfo' => $jws(['autoRenewStatus' => 1]),
+            ],
+        ]);
+
+        $subscription->refresh();
+
+        $this->assertSame(SubscriptionState::Active, $subscription->state);
+        $this->assertTrue($subscription->auto_renew);
+        $this->assertTrue($subscription->paid_until->greaterThan($before));
+    }
+
     /** A late delivery must not pull a period backwards. */
     public function test_an_older_expiry_never_replaces_a_newer_one(): void
     {
