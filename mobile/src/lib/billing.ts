@@ -18,3 +18,25 @@ export function storeProductId(): string {
 export function isNativeStorePlatform(): boolean {
   return Platform.OS === 'ios' || Platform.OS === 'android';
 }
+
+/*
+ * While the paywall is buying or restoring, it owns the store's transactions:
+ * a background claim of the same receipt would post it twice and finish it
+ * under the paywall's feet. The hold lapses on its own so a purchase whose
+ * callback never arrives cannot switch the background sync off for good.
+ */
+const STORE_HOLD_MAX_MS = 2 * 60_000;
+let storeHeldUntil = 0;
+
+export function holdStoreSync(): void {
+  storeHeldUntil = Date.now() + STORE_HOLD_MAX_MS;
+}
+
+export function releaseStoreSync(): void {
+  storeHeldUntil = 0;
+}
+
+/** Milliseconds until the paywall's hold lapses; 0 when nothing holds it. */
+export function storeSyncHeldFor(): number {
+  return Math.max(0, storeHeldUntil - Date.now());
+}

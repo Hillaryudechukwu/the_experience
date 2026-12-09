@@ -12,7 +12,13 @@ import { ApiError } from '../api/client';
 import { useRefreshAppleSubscription, useRefreshGoogleSubscription } from '../api/hooks';
 import { Button } from './primitives';
 import { showAlert } from '../lib/alert';
-import { APPLE_PRODUCT_ID, GOOGLE_PRODUCT_ID, storeProductId } from '../lib/billing';
+import {
+  APPLE_PRODUCT_ID,
+  GOOGLE_PRODUCT_ID,
+  holdStoreSync,
+  releaseStoreSync,
+  storeProductId,
+} from '../lib/billing';
 
 type Props = {
   priceLabel: string;
@@ -109,10 +115,12 @@ export function NativeSubscriptionActions({ priceLabel, pending, isRefetching, o
           await finishTransaction({ purchase, isConsumable: false });
         }
       } finally {
+        releaseStoreSync();
         setBusy(false);
       }
     },
     onPurchaseError: (error) => {
+      releaseStoreSync();
       setBusy(false);
       if (error.code === ErrorCode.UserCancelled) return;
       showAlert('Purchase failed', error.message || 'The store could not complete the purchase.');
@@ -154,10 +162,15 @@ export function NativeSubscriptionActions({ priceLabel, pending, isRefetching, o
     }
 
     setBusy(true);
+    /* Released by onPurchaseSuccess / onPurchaseError, which arrive after
+       requestPurchase resolves; the catch below covers a purchase that never
+       started. */
+    holdStoreSync();
     try {
       if (Platform.OS === 'android') {
         const offers = androidOffers(subscription);
         if (offers.length === 0) {
+          releaseStoreSync();
           showAlert('Product unavailable', 'Play did not return a subscription offer for this plan.');
           return;
         }
@@ -179,6 +192,7 @@ export function NativeSubscriptionActions({ priceLabel, pending, isRefetching, o
         });
       }
     } catch (error) {
+      releaseStoreSync();
       showAlert('Purchase failed', error instanceof Error ? error.message : 'Could not start the purchase.');
     } finally {
       setBusy(false);
@@ -192,6 +206,7 @@ export function NativeSubscriptionActions({ priceLabel, pending, isRefetching, o
     }
 
     setBusy(true);
+    holdStoreSync();
     try {
       const purchases = await readStorePurchases();
       const candidates = purchases.filter(
@@ -227,6 +242,7 @@ export function NativeSubscriptionActions({ priceLabel, pending, isRefetching, o
     } catch (error) {
       showAlert('Could not restore', error instanceof Error ? error.message : 'Restore failed.');
     } finally {
+      releaseStoreSync();
       setBusy(false);
     }
   };

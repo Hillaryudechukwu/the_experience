@@ -18,9 +18,11 @@ import { useColorScheme } from 'react-native';
 
 import { BRAND, brandDocumentTitle } from '../src/brand';
 import { AppLockGate } from '../src/components/AppLockGate';
+import { StoreEntitlementSync } from '../src/components/StoreEntitlementSync';
 import { WayoaLogo } from '../src/components/WayoaLogo';
 import { colorModes } from '../src/design/tokens';
 import { ApiError } from '../src/api/client';
+import { isNativeStorePlatform } from '../src/lib/billing';
 import { wirePushNavigation } from '../src/lib/push';
 import { usePaywallOn402 } from '../src/lib/usePaywallOn402';
 import { useSession } from '../src/store/session';
@@ -122,6 +124,7 @@ export default function RootLayout() {
         </Head>
         <AppLockGate>
           <SubscriptionWatch />
+          {isNativeStorePlatform() && <StoreEntitlementSync />}
           <PushNavigationWatch />
           <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
           <Stack
