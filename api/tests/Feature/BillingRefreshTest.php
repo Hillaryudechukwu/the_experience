@@ -183,6 +183,51 @@ class BillingRefreshTest extends TestCase
             ->assertJsonPath('code', 'subscription_in_use');
     }
 
+    /** App Review buys in the sandbox against the production server. */
+    public function test_apple_refresh_accepts_a_sandbox_receipt_in_production(): void
+    {
+        $this->app['env'] = 'production';
+        Sanctum::actingAs(User::factory()->create());
+
+        $this->mock(AppleTransactionVerifier::class, function ($mock) {
+            $mock->shouldReceive('verify')->once()->andReturn([
+                'originalTransactionId' => 'apple-txn-review',
+                'transactionId' => 'apple-txn-review-1',
+                'productId' => 'wayoa.monthly',
+                'expiresDate' => CarbonImmutable::now()->addMinutes(5)->getTimestampMs(),
+                'environment' => 'Sandbox',
+            ]);
+        });
+
+        $this->postJson('/api/billing/apple/refresh', ['signed_transaction' => 'signed.jws.here'])
+            ->assertOk()
+            ->assertJsonPath('data.can_use', true);
+
+        $this->assertDatabaseHas('subscriptions', [
+            'original_transaction_id' => 'apple-txn-review',
+            'environment' => 'sandbox',
+        ]);
+    }
+
+    public function test_apple_refresh_refuses_sandbox_receipts_when_switched_off(): void
+    {
+        config(['experience.billing.apple.accept_sandbox' => false]);
+        Sanctum::actingAs(User::factory()->create());
+
+        $this->mock(AppleTransactionVerifier::class, function ($mock) {
+            $mock->shouldReceive('verify')->once()->andReturn([
+                'originalTransactionId' => 'apple-txn-sandbox',
+                'productId' => 'wayoa.monthly',
+                'expiresDate' => CarbonImmutable::now()->addMonth()->getTimestampMs(),
+                'environment' => 'Sandbox',
+            ]);
+        });
+
+        $this->postJson('/api/billing/apple/refresh', ['signed_transaction' => 'signed.jws.here'])
+            ->assertStatus(422)
+            ->assertJsonPath('code', 'sandbox_not_accepted');
+    }
+
     public function test_google_refresh_reads_play_and_opens_the_product(): void
     {
         $user = User::factory()->create();

@@ -85,7 +85,7 @@ class BillingController extends ApiController
             ? 'sandbox'
             : 'production';
 
-        if (app()->isProduction() && $environment === 'sandbox') {
+        if ($environment === 'sandbox' && ! config('experience.billing.apple.accept_sandbox')) {
             Log::warning('Apple sandbox receipt refused in production.');
 
             return response()->json(['code' => 'sandbox_not_accepted'], Response::HTTP_UNPROCESSABLE_ENTITY);
