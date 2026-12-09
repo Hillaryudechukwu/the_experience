@@ -115,7 +115,7 @@ class SubscriptionEntitlementTest extends TestCase
     {
         $user = User::factory()->create();
         $this->subscribe($user, [
-            'paid_until' => CarbonImmutable::now()->subMinute(),
+            'paid_until' => CarbonImmutable::now()->subHour(),
             'auto_renew' => true,
         ]);
         Sanctum::actingAs($user);
@@ -128,6 +128,35 @@ class SubscriptionEntitlementTest extends TestCase
         $this->postJson('/api/discovery/now')
             ->assertStatus(402)
             ->assertJsonPath('code', 'subscription_required');
+    }
+
+    /** The renewal notification lands just after the period ends; that gap is not a paywall. */
+    public function test_a_renewing_subscription_stays_open_while_its_renewal_notification_is_in_flight(): void
+    {
+        config(['experience.billing.renewal_leeway_seconds' => 300]);
+        $user = User::factory()->create();
+        $this->subscribe($user, [
+            'paid_until' => CarbonImmutable::now()->subMinute(),
+            'auto_renew' => true,
+        ]);
+        Sanctum::actingAs($user);
+
+        $this->getJson('/api/billing/entitlement')->assertJsonPath('data.can_use', true);
+        $this->postJson('/api/discovery/now')->assertOk();
+    }
+
+    public function test_a_cancelled_subscription_closes_when_its_month_ends(): void
+    {
+        config(['experience.billing.renewal_leeway_seconds' => 300]);
+        $user = User::factory()->create();
+        $this->subscribe($user, [
+            'paid_until' => CarbonImmutable::now()->subMinute(),
+            'auto_renew' => false,
+        ]);
+        Sanctum::actingAs($user);
+
+        $this->getJson('/api/billing/entitlement')->assertJsonPath('data.can_use', false);
+        $this->postJson('/api/discovery/now')->assertStatus(402);
     }
 
     public function test_a_paused_subscription_is_closed_even_inside_a_paid_period(): void

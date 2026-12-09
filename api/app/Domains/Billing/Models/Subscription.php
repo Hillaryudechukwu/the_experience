@@ -55,7 +55,16 @@ class Subscription extends Model
             return false;
         }
 
-        return $this->paid_until !== null
-            && $this->paid_until->greaterThan($now ?? CarbonImmutable::now());
+        if ($this->paid_until === null) {
+            return false;
+        }
+
+        /* A cancelled month ends on the dot; only a renewing one is waiting
+           on a notification. */
+        $leeway = $this->auto_renew === false
+            ? 0
+            : max(0, (int) config('experience.billing.renewal_leeway_seconds'));
+
+        return $this->paid_until->addSeconds($leeway)->greaterThan($now ?? CarbonImmutable::now());
     }
 }

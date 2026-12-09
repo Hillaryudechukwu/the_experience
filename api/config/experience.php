@@ -387,6 +387,10 @@ return [
             fn (string $email) => mb_strtolower(trim($email)),
             explode(',', (string) env('BILLING_TESTER_EMAILS', '')),
         ))),
+        /* A renewal's notification lands seconds after the period it
+           extends has ended; a renewing subscription stays open this long
+           past paid_until so that gap never shows the paywall. */
+        'renewal_leeway_seconds' => (int) env('BILLING_RENEWAL_LEEWAY_SECONDS', 300),
         'price_minor' => (int) env('BILLING_PRICE_MINOR', 199),
         'currency' => env('BILLING_CURRENCY', 'GBP'),
         'products' => [
