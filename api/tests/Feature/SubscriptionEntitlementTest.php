@@ -65,12 +65,16 @@ class SubscriptionEntitlementTest extends TestCase
         $tester = User::factory()->create(['email' => 'Tester@Example.com']);
         Sanctum::actingAs($tester);
 
-        $this->getJson('/api/billing/entitlement')->assertOk()->assertJsonPath('data.can_use', true);
+        $this->getJson('/api/billing/entitlement')->assertOk()
+            ->assertJsonPath('data.can_use', true)
+            ->assertJsonPath('data.tester', true);
         $this->postJson('/api/discovery/now')->assertOk();
 
         Sanctum::actingAs(User::factory()->create(['email' => 'someone@example.com']));
 
-        $this->getJson('/api/billing/entitlement')->assertOk()->assertJsonPath('data.can_use', false);
+        $this->getJson('/api/billing/entitlement')->assertOk()
+            ->assertJsonPath('data.can_use', false)
+            ->assertJsonPath('data.tester', false);
         $this->postJson('/api/discovery/now')->assertStatus(402);
     }
 

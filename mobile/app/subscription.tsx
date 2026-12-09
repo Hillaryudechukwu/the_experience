@@ -73,6 +73,17 @@ export default function Subscription() {
    * unenforced that is true for everybody, so reading it here showed a price
    * and a cancel button to travellers who had never subscribed.
    */
+  if (state === 'inactive' && !paidUntil && entitlement?.tester) {
+    return (
+      <Screen>
+        {header}
+        <Gutter style={{ gap: space.md }}>
+          <Note>You have full access as a tester. There is nothing to pay or manage.</Note>
+        </Gutter>
+      </Screen>
+    );
+  }
+
   if (state === 'inactive' && !paidUntil) {
     return (
       <Screen>
