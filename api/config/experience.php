@@ -410,6 +410,10 @@ return [
                self-consistency and nothing more, which proves only that
                somebody signed the token. */
             'root_certificate' => env('APPLE_ROOT_CERTIFICATE'),
+            /* App Review and TestFlight buy in the sandbox even against the
+               production build, and Apple rejects apps whose production
+               server refuses those receipts. */
+            'accept_sandbox' => (bool) env('APPLE_ACCEPT_SANDBOX', true),
         ],
 
         'google' => [
