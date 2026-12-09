@@ -107,8 +107,11 @@ class WikivoyageEnricher implements PlaceEnricher
      */
     private function score(PlaceCandidate $candidate, array $listing): ?float
     {
-        $distance = ($listing['lat'] ?? null) !== null && ($listing['lng'] ?? null) !== null
-            ? $candidate->point->distanceTo(new GeoPoint((float) $listing['lat'], (float) $listing['lng']))
+        $lat = isset($listing['lat']) ? (float) $listing['lat'] : null;
+        $lng = isset($listing['lng']) ? (float) $listing['lng'] : null;
+        // Volunteer-edited listings carry typos like lon=216914; one bad row must not sink the page.
+        $distance = $lat !== null && $lng !== null && abs($lat) <= 90 && abs($lng) <= 180
+            ? $candidate->point->distanceTo(new GeoPoint($lat, $lng))
             : null;
 
         $wikidata = $candidate->externalRefs['wikidata'] ?? null;

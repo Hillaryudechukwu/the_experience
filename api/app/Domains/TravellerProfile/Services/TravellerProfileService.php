@@ -24,7 +24,8 @@ class TravellerProfileService
             return $existing;
         }
 
-        return TravellerProfile::create($actor->ownerAttributes())->load('interests');
+        // The app fires several requests at once after sign-in/out; another one may create it first.
+        return TravellerProfile::createOrFirst($actor->ownerAttributes())->load('interests');
     }
 
     public function update(Actor $actor, array $data): TravellerProfile

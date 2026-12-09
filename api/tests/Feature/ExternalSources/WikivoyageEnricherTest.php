@@ -110,6 +110,16 @@ class WikivoyageEnricherTest extends TestCase
         $this->assertNotNull($enricher->enrich($this->candidate('Tafawa Balewa Square', 6.4764, 3.3694)));
     }
 
+    public function test_a_listing_with_impossible_coordinates_does_not_sink_the_page(): void
+    {
+        Http::fake($this->wikivoyage(
+            '* {{eat | name=Broken Grill | lat=9.07 | long=216914 | content=Grill house with a typo in its coordinates.}}'
+            .' * {{see | name=Tafawa Balewa Square | content=Large ceremonial square built for independence parades.}}',
+        ));
+
+        $this->assertNotNull(app(WikivoyageEnricher::class)->enrich($this->candidate('Tafawa Balewa Square', 6.4764, 3.3694)));
+    }
+
     public function test_a_long_description_without_spaces_is_cut_rather_than_emptied(): void
     {
         Http::fake($this->wikivoyage('* {{see | name=Long Place | content='.str_repeat('x', 700).'}}'));
