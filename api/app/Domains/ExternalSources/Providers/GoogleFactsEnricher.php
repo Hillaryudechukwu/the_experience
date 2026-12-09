@@ -64,7 +64,10 @@ class GoogleFactsEnricher implements PlaceEnricher
         $address = trim((string) $candidate->address);
 
         if ($address !== '') {
-            $summary .= ' Find it at '.rtrim($address, '.').'.';
+            /* Google writes some Nigerian addresses as "near <landmark>". */
+            $near = preg_match('/^near\s+/i', $address) === 1;
+            $summary .= ($near ? ' Find it near ' : ' Find it at ')
+                .rtrim($near ? (string) preg_replace('/^near\s+/i', '', $address) : $address, '.').'.';
         }
 
         return new PlaceEnrichment(

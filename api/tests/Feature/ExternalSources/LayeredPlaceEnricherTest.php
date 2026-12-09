@@ -176,6 +176,13 @@ class LayeredPlaceEnricherTest extends TestCase
             provider: 'osm', providerId: 'x', name: 'Mapped', point: new GeoPoint(6.5, 3.4), ratingCount: 900,
         )));
         $this->assertSame(
+            'A restaurant with at least 1,000 Google reviews. Find it near Wuse 2, Abuja.',
+            $enricher->enrich(new PlaceCandidate(
+                provider: 'google_places', providerId: 'x', name: 'Farm City', point: new GeoPoint(9.0, 7.4),
+                address: 'near Wuse 2, Abuja', kind: 'food', ratingCount: 1390,
+            ))->summary,
+        );
+        $this->assertSame(
             'A restaurant with at least 600 Google reviews.',
             $enricher->enrich(new PlaceCandidate(
                 provider: 'google_places', providerId: 'x', name: 'Otega', point: new GeoPoint(9.0, 7.4), kind: 'food', ratingCount: 607,
