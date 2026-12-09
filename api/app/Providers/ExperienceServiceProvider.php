@@ -16,6 +16,7 @@ use App\Domains\ExternalSources\Providers\FoursquareEnricher;
 use App\Domains\ExternalSources\Providers\FrankfurterCurrencyProvider;
 use App\Domains\ExternalSources\Providers\GetYourGuideProvider;
 use App\Domains\ExternalSources\Providers\GoogleEditorialEnricher;
+use App\Domains\ExternalSources\Providers\GoogleFactsEnricher;
 use App\Domains\ExternalSources\Providers\GooglePlacesProvider;
 use App\Domains\ExternalSources\Providers\LayeredPlaceEnricher;
 use App\Domains\ExternalSources\Providers\OpenMeteoWeatherProvider;
@@ -110,9 +111,12 @@ class ExperienceServiceProvider extends ServiceProvider
                 }
             }
 
+            $minReviews = (int) config('experience.enrichment.facts_min_reviews', 50);
+
             return new LayeredPlaceEnricher(
                 $sources === [] ? [$app->make(WikimediaEnricher::class)] : $sources,
                 (int) config('experience.enrichment.min_summary_chars', 60),
+                $minReviews > 0 ? new GoogleFactsEnricher($minReviews) : null,
             );
         });
 

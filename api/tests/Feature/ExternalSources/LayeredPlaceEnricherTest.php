@@ -8,6 +8,7 @@ use App\Domains\ExternalSources\Contracts\PlaceEnricher;
 use App\Domains\ExternalSources\DTO\PlaceCandidate;
 use App\Domains\ExternalSources\DTO\PlaceEnrichment;
 use App\Domains\ExternalSources\Providers\GoogleEditorialEnricher;
+use App\Domains\ExternalSources\Providers\GoogleFactsEnricher;
 use App\Domains\ExternalSources\Providers\LayeredPlaceEnricher;
 use App\Domains\ExternalSources\Providers\WikimediaEnricher;
 use App\Domains\Shared\ValueObjects\GeoPoint;
@@ -126,6 +127,60 @@ class LayeredPlaceEnricherTest extends TestCase
         $this->assertSame(self::LONG, $result->summary);
         $this->assertSame('Google Maps', $result->sourceName);
         $this->assertStringContainsString('place_id:ChIJabc', $result->sourceUrl);
+    }
+
+    public function test_a_well_reviewed_place_nobody_has_written_about_gets_a_factual_card(): void
+    {
+        $candidate = new PlaceCandidate(
+            provider: 'google_places', providerId: 'ChIJwuye', name: 'Wuye Ultra Modern Market',
+            point: new GeoPoint(9.05, 7.44), address: 'Wuye, Abuja, Federal Capital Territory, Nigeria',
+            kind: 'market', rating: 4.1, ratingCount: 2281,
+        );
+
+        $result = (new LayeredPlaceEnricher(
+            [$this->source('wikipedia', fn () => null)],
+            fallback: new GoogleFactsEnricher(50),
+        ))->enrich($candidate);
+
+        $this->assertSame(
+            'A market with at least 2,000 Google reviews. Find it at Wuye, Abuja, Federal Capital Territory, Nigeria.',
+            $result->summary,
+        );
+        $this->assertSame('Google Maps', $result->sourceName);
+        $this->assertStringContainsString('place_id:ChIJwuye', $result->sourceUrl);
+    }
+
+    public function test_the_factual_card_never_displaces_a_written_description_however_short(): void
+    {
+        $candidate = new PlaceCandidate(
+            provider: 'google_places', providerId: 'x', name: 'Somewhere',
+            point: new GeoPoint(6.5, 3.4), kind: 'park', ratingCount: 5000,
+        );
+
+        $result = (new LayeredPlaceEnricher(
+            [$this->source('a', fn () => new PlaceEnrichment(summary: 'A village.', sourceName: 'Wikipedia'))],
+            fallback: new GoogleFactsEnricher(50),
+        ))->enrich($candidate);
+
+        $this->assertSame('A village.', $result->summary);
+    }
+
+    public function test_a_place_with_too_few_reviews_or_not_from_google_gets_no_card(): void
+    {
+        $enricher = new GoogleFactsEnricher(50);
+
+        $this->assertNull($enricher->enrich(new PlaceCandidate(
+            provider: 'google_places', providerId: 'x', name: 'Quiet', point: new GeoPoint(6.5, 3.4), ratingCount: 49,
+        )));
+        $this->assertNull($enricher->enrich(new PlaceCandidate(
+            provider: 'osm', providerId: 'x', name: 'Mapped', point: new GeoPoint(6.5, 3.4), ratingCount: 900,
+        )));
+        $this->assertSame(
+            'A restaurant with at least 600 Google reviews.',
+            $enricher->enrich(new PlaceCandidate(
+                provider: 'google_places', providerId: 'x', name: 'Otega', point: new GeoPoint(9.0, 7.4), kind: 'food', ratingCount: 607,
+            ))->summary,
+        );
     }
 
     public function test_the_driver_setting_chooses_the_chain_and_the_old_single_source_still_works(): void

@@ -27,6 +27,9 @@ use Throwable;
  *
  * A source that throws is skipped, not fatal. Enrichment is an improvement to
  * a place, never a reason to fail the import of one.
+ *
+ * The fallback is consulted only when no source had any words at all, so a
+ * short written description is never displaced by a factual card.
  */
 class LayeredPlaceEnricher implements PlaceEnricher
 {
@@ -36,6 +39,7 @@ class LayeredPlaceEnricher implements PlaceEnricher
     public function __construct(
         private readonly array $sources,
         private readonly int $minSummaryChars = 60,
+        private readonly ?PlaceEnricher $fallback = null,
     ) {}
 
     public function key(): string
@@ -97,6 +101,22 @@ class LayeredPlaceEnricher implements PlaceEnricher
         }
 
         $words = $text ?? $shortest;
+
+        if ($words === null && $this->fallback !== null) {
+            try {
+                $words = $this->fallback->enrich($candidate);
+            } catch (Throwable $e) {
+                Log::warning('enrichment.source_failed', [
+                    'source' => $this->fallback->key(),
+                    'error_type' => $e::class,
+                    'message' => $e->getMessage(),
+                ]);
+            }
+
+            if ($words?->summary === null || trim($words->summary) === '') {
+                $words = null;
+            }
+        }
 
         if ($words === null && $image === null) {
             return null;

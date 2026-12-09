@@ -490,6 +490,11 @@ return [
            as a last resort, so no place that had one before loses it. */
         'min_summary_chars' => (int) env('EXPERIENCE_ENRICHMENT_MIN_CHARS', 60),
 
+        /* When no source has any words, a Google place with at least this
+           many reviews gets a factual card (kind, review count, address)
+           instead of staying unpublished. 0 switches the fallback off. */
+        'facts_min_reviews' => (int) env('EXPERIENCE_ENRICHMENT_FACTS_MIN_REVIEWS', 50),
+
         'foursquare' => [
             'api_key' => env('FOURSQUARE_API_KEY'),
             /* Premium fields (the description) bill per call. These are

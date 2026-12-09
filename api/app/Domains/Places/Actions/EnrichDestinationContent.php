@@ -106,6 +106,8 @@ class EnrichDestinationContent
             kind: (string) ($metadata['kind'] ?? $place->kind),
             website: $metadata['website'] ?? $place->website,
             phone: $metadata['phone'] ?? $place->phone,
+            rating: isset($metadata['rating']) ? (float) $metadata['rating'] : ($place->rating !== null ? (float) $place->rating : null),
+            ratingCount: isset($metadata['rating_count']) ? (int) $metadata['rating_count'] : ($place->rating_count !== null ? (int) $place->rating_count : null),
             externalRefs: (array) ($metadata['external_refs'] ?? []),
             categories: (array) ($metadata['categories'] ?? []),
             editorialSummary: $metadata['editorial_summary'] ?? null,
