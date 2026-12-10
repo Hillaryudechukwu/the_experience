@@ -2,9 +2,10 @@ import { spawnSync } from 'node:child_process';
 
 /*
  * The production dependency graph has five unresolved upstream advisories
- * (two through Expo Router, three through react-native-svg). They are accepted until the review date recorded in
- * docs/SECURITY_ACCEPTANCES.md. Pinning the exact advisory URLs makes this a
- * baseline, not an instruction to ignore every future high finding.
+ * (two through Expo Router, three through react-native-svg). They are
+ * accepted until the review date recorded in docs/SECURITY_ACCEPTANCES.md.
+ * Pinning the exact advisory URLs makes this a baseline, not an instruction
+ * to ignore every future high finding.
  *
  * The acceptance lapses on its review date: after it the gate fails until the
  * advisories are fixed or the acceptance is renewed in both places.

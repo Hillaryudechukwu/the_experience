@@ -93,6 +93,7 @@ test('a listed tester is told they have access, not offered a month', async ({ p
   await page.goto('/subscription');
 
   await expect(page.getByText('You have full access as a tester.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Delete your account' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'See what a month costs' })).toHaveCount(0);
 });
 
@@ -131,5 +132,6 @@ test('a tester whose sandbox month lapsed is not shown a price', async ({ page }
   await page.goto('/subscription');
 
   await expect(page.getByText('You have full access as a tester.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Delete your account' })).toBeVisible();
   await expect(page.getByText('£1.99 a month')).toHaveCount(0);
 });

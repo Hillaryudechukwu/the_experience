@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Domains\Billing\Models\Subscription;
+use App\Domains\Billing\Services\EntitlementService;
 use App\Domains\Billing\SubscriptionState;
+use App\Domains\Shared\ValueObjects\Actor;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Database\Seeders\DatabaseSeeder;
@@ -95,6 +97,21 @@ class SubscriptionEntitlementTest extends TestCase
             ->assertJsonPath('data.can_use', true)
             ->assertJsonPath('data.tester', true)
             ->assertJsonPath('data.state', 'expired');
+    }
+
+    /** Asked about an account other than the one signed in, it looks the email up. */
+    public function test_tester_check_for_another_account_reads_that_accounts_email(): void
+    {
+        config(['experience.billing.tester_emails' => ['tester@example.com']]);
+
+        $tester = User::factory()->create(['email' => 'tester@example.com']);
+        $other = User::factory()->create(['email' => 'someone@example.com']);
+        Sanctum::actingAs($other);
+
+        $entitlements = app(EntitlementService::class);
+
+        $this->assertTrue($entitlements->isTester(new Actor($tester->id)));
+        $this->assertFalse($entitlements->isTester(new Actor($other->id)));
     }
 
     public function test_a_guest_is_never_a_tester(): void

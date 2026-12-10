@@ -82,7 +82,7 @@ class EntitlementService
            guard; reuse it rather than asking the database again on every
            entitlement read. Fall back to a lookup for any other actor. */
         $signedIn = Auth::guard('sanctum')->user();
-        $email = $signedIn !== null && $signedIn->getAuthIdentifier() === $actor->userId
+        $email = $signedIn instanceof User && $signedIn->getKey() === $actor->userId
             ? $signedIn->email
             : User::query()->whereKey($actor->userId)->value('email');
 
