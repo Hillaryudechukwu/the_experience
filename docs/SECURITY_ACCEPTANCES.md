@@ -22,8 +22,13 @@ longer reported as of 1 December 2026. Later the same day
 `GHSA-c859-jr93-m5j4` / `GHSA-g3hv-75wg-m249` (`minimatch`),
 `GHSA-6jpm-p5cq-9q44` (`terser`) and `GHSA-37g9-w4hg-h9qr` (`ws`) were fixed by
 locking patched transitive versions (`cross-spawn` 7.1.2, `glob` 14.0.7,
-`minimatch` 11.0.10 via override, `terser` 5.51.4, `ws` 7.5.14), so none of
-those are accepted:
+`minimatch` 11.0.10 via override, `terser` 5.51.4, `ws` 7.5.14). On
+10 December 2026 `GHSA-4x64-245j-54h4`, `GHSA-2xp8-p559-r942` and
+`GHSA-9j36-46c5-8qff` (`css-what`, through `react-native-svg` → `css-select`)
+were fixed by locking `css-what` 8.1.0 via override; no `react-native-svg`
+release yet depends on a fixed version, and the code is only loaded from
+`react-native-svg/css`, which the app does not import. None of those are
+accepted. The baseline is:
 
 | Advisory | Severity | Dependency path | Decision |
 |---|---:|---|---|
