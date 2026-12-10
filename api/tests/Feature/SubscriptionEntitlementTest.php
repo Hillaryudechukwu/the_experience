@@ -78,6 +78,25 @@ class SubscriptionEntitlementTest extends TestCase
         $this->postJson('/api/discovery/now')->assertStatus(402);
     }
 
+    /** A lapsed sandbox purchase must not hide that the account is a tester. */
+    public function test_a_tester_with_a_lapsed_subscription_is_still_reported_as_a_tester(): void
+    {
+        config(['experience.billing.tester_emails' => ['tester@example.com']]);
+
+        $tester = User::factory()->create(['email' => 'tester@example.com']);
+        $this->subscribe($tester, [
+            'state' => SubscriptionState::Expired,
+            'paid_until' => CarbonImmutable::now()->subDays(3),
+            'auto_renew' => false,
+        ]);
+        Sanctum::actingAs($tester);
+
+        $this->getJson('/api/billing/entitlement')->assertOk()
+            ->assertJsonPath('data.can_use', true)
+            ->assertJsonPath('data.tester', true)
+            ->assertJsonPath('data.state', 'expired');
+    }
+
     public function test_a_guest_is_never_a_tester(): void
     {
         config(['experience.billing.tester_emails' => ['tester@example.com']]);

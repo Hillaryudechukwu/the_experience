@@ -95,3 +95,41 @@ test('a listed tester is told they have access, not offered a month', async ({ p
   await expect(page.getByText('You have full access as a tester.', { exact: false })).toBeVisible();
   await expect(page.getByRole('button', { name: 'See what a month costs' })).toHaveCount(0);
 });
+
+test('a tester whose sandbox month lapsed is not shown a price', async ({ page }) => {
+  await page.addInitScript((guestKey) => {
+    window.localStorage.setItem(guestKey, 'browser-subscription-lapsed-tester');
+  }, GUEST_TOKEN_KEY);
+
+  await page.route('**/api/**', async (route) => {
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204 });
+      return;
+    }
+
+    const path = new URL(route.request().url()).pathname.replace(/^\/api/, '');
+
+    if (path === '/billing/entitlement') {
+      await route.fulfill({
+        json: {
+          data: {
+            can_use: true,
+            tester: true,
+            state: 'expired',
+            paid_until: '2026-11-01T00:00:00+00:00',
+            auto_renew: false,
+            pause_resumes_at: null,
+          },
+        },
+      });
+      return;
+    }
+
+    await route.fulfill({ json: { data: null } });
+  });
+
+  await page.goto('/subscription');
+
+  await expect(page.getByText('You have full access as a tester.', { exact: false })).toBeVisible();
+  await expect(page.getByText('£1.99 a month')).toHaveCount(0);
+});

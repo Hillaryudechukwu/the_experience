@@ -73,7 +73,15 @@ export default function Subscription() {
    * unenforced that is true for everybody, so reading it here showed a price
    * and a cancel button to travellers who had never subscribed.
    */
-  if (state === 'inactive' && !paidUntil && entitlement?.tester) {
+  /*
+   * A listed tester is in without paying. Unless a month is actually running
+   * (or a purchase is going through), there is nothing for them to manage —
+   * including a lapsed sandbox purchase, which would otherwise show a price.
+   */
+  const monthRunning =
+    state === 'active' || state === 'active_until_period_end' || state === 'paused' || state === 'pending';
+
+  if (entitlement?.tester && !monthRunning) {
     return (
       <Screen>
         {header}
