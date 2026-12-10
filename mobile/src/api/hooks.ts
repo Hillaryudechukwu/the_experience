@@ -233,6 +233,8 @@ function reportFailure(what: string) {
 
 export type Entitlement = {
   can_use: boolean;
+  /** On the BILLING_TESTER_EMAILS list: in without a purchase. Absent from older API builds. */
+  tester?: boolean;
   state: 'pending' | 'active' | 'active_until_period_end' | 'paused' | 'expired' | 'revoked' | 'inactive';
   paid_until: string | null;
   auto_renew: boolean;

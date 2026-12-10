@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Domains\Billing\Models\Subscription;
+use App\Domains\Billing\Services\EntitlementService;
 use App\Domains\Billing\SubscriptionState;
+use App\Domains\Shared\ValueObjects\Actor;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Database\Seeders\DatabaseSeeder;
@@ -65,13 +67,51 @@ class SubscriptionEntitlementTest extends TestCase
         $tester = User::factory()->create(['email' => 'Tester@Example.com']);
         Sanctum::actingAs($tester);
 
-        $this->getJson('/api/billing/entitlement')->assertOk()->assertJsonPath('data.can_use', true);
+        $this->getJson('/api/billing/entitlement')->assertOk()
+            ->assertJsonPath('data.can_use', true)
+            ->assertJsonPath('data.tester', true);
         $this->postJson('/api/discovery/now')->assertOk();
 
         Sanctum::actingAs(User::factory()->create(['email' => 'someone@example.com']));
 
-        $this->getJson('/api/billing/entitlement')->assertOk()->assertJsonPath('data.can_use', false);
+        $this->getJson('/api/billing/entitlement')->assertOk()
+            ->assertJsonPath('data.can_use', false)
+            ->assertJsonPath('data.tester', false);
         $this->postJson('/api/discovery/now')->assertStatus(402);
+    }
+
+    /** A lapsed sandbox purchase must not hide that the account is a tester. */
+    public function test_a_tester_with_a_lapsed_subscription_is_still_reported_as_a_tester(): void
+    {
+        config(['experience.billing.tester_emails' => ['tester@example.com']]);
+
+        $tester = User::factory()->create(['email' => 'tester@example.com']);
+        $this->subscribe($tester, [
+            'state' => SubscriptionState::Expired,
+            'paid_until' => CarbonImmutable::now()->subDays(3),
+            'auto_renew' => false,
+        ]);
+        Sanctum::actingAs($tester);
+
+        $this->getJson('/api/billing/entitlement')->assertOk()
+            ->assertJsonPath('data.can_use', true)
+            ->assertJsonPath('data.tester', true)
+            ->assertJsonPath('data.state', 'expired');
+    }
+
+    /** Asked about an account other than the one signed in, it looks the email up. */
+    public function test_tester_check_for_another_account_reads_that_accounts_email(): void
+    {
+        config(['experience.billing.tester_emails' => ['tester@example.com']]);
+
+        $tester = User::factory()->create(['email' => 'tester@example.com']);
+        $other = User::factory()->create(['email' => 'someone@example.com']);
+        Sanctum::actingAs($other);
+
+        $entitlements = app(EntitlementService::class);
+
+        $this->assertTrue($entitlements->isTester(new Actor($tester->id)));
+        $this->assertFalse($entitlements->isTester(new Actor($other->id)));
     }
 
     public function test_a_guest_is_never_a_tester(): void

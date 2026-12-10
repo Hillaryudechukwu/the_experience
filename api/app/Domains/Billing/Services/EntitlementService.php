@@ -9,6 +9,7 @@ use App\Domains\Billing\SubscriptionState;
 use App\Domains\Shared\ValueObjects\Actor;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Auth;
 
 /**
  * "Can this account use WAYOA right now?" (Subscription JEM §6).
@@ -77,7 +78,13 @@ class EntitlementService
             return false;
         }
 
-        $email = User::query()->whereKey($actor->userId)->value('email');
+        /* The request already loaded the signed-in user through the sanctum
+           guard; reuse it rather than asking the database again on every
+           entitlement read. Fall back to a lookup for any other actor. */
+        $signedIn = Auth::guard('sanctum')->user();
+        $email = $signedIn instanceof User && $signedIn->getKey() === $actor->userId
+            ? $signedIn->email
+            : User::query()->whereKey($actor->userId)->value('email');
 
         return is_string($email) && in_array(mb_strtolower(trim($email)), $testers, true);
     }
@@ -85,12 +92,13 @@ class EntitlementService
     /**
      * What the entitlement route and the paywall both read.
      *
-     * @return array{can_use: bool, state: string, paid_until: ?string, auto_renew: bool, pause_resumes_at: ?string, store: ?string}
+     * @return array{can_use: bool, tester: bool, state: string, paid_until: ?string, auto_renew: bool, pause_resumes_at: ?string, store: ?string}
      */
     public function present(Actor $actor, ?CarbonImmutable $now = null): array
     {
         $subscription = $this->current($actor);
-        $accessIsOpen = ! config('experience.billing.enforced') || $this->isTester($actor);
+        $tester = $this->isTester($actor);
+        $accessIsOpen = ! config('experience.billing.enforced') || $tester;
 
         if ($subscription === null) {
             return [
@@ -98,6 +106,7 @@ class EntitlementService
                    enabled. Report the same effective access decision to the
                    client so it does not impose a paywall the server disabled. */
                 'can_use' => $accessIsOpen,
+                'tester' => $tester,
                 'state' => SubscriptionState::Inactive->value,
                 'paid_until' => null,
                 'auto_renew' => false,
@@ -108,6 +117,7 @@ class EntitlementService
 
         return [
             'can_use' => $accessIsOpen || $subscription->canUse($now),
+            'tester' => $tester,
             'state' => $subscription->state->value,
             'paid_until' => $subscription->paid_until?->toIso8601String(),
             'auto_renew' => (bool) $subscription->auto_renew,

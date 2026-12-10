@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process';
 
 /*
- * Expo SDK 57 has two unresolved upstream advisories in its production
- * dependency graph. They are accepted until the review date recorded in
- * docs/SECURITY_ACCEPTANCES.md. Pinning the exact advisory URLs makes this a
- * baseline, not an instruction to ignore every future high finding.
+ * The production dependency graph has five unresolved upstream advisories
+ * (two through Expo Router, three through react-native-svg). They are
+ * accepted until the review date recorded in docs/SECURITY_ACCEPTANCES.md.
+ * Pinning the exact advisory URLs makes this a baseline, not an instruction
+ * to ignore every future high finding.
  *
  * The acceptance lapses on its review date: after it the gate fails until the
  * advisories are fixed or the acceptance is renewed in both places.
@@ -14,6 +15,10 @@ const reviewBy = '2027-01-31';
 const accepted = new Set([
   'https://github.com/advisories/GHSA-vcc3-ghjq-m6fr',
   'https://github.com/advisories/GHSA-qr28-fpjm-wq7f',
+  // css-what, through react-native-svg → css-select (accepted 10 December 2026).
+  'https://github.com/advisories/GHSA-4x64-245j-54h4',
+  'https://github.com/advisories/GHSA-2xp8-p559-r942',
+  'https://github.com/advisories/GHSA-9j36-46c5-8qff',
 ]);
 
 const audit = spawnSync('npm', ['audit', '--omit=dev', '--json'], {
