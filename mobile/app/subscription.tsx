@@ -65,15 +65,6 @@ export default function Subscription() {
   const ending = state === 'active_until_period_end';
 
   /*
-   * Nothing to manage. Sending them to the paywall is the honest answer —
-   * this screen would otherwise describe a subscription that is not there.
-   *
-   * Asked of the subscription rather than of can_use, which answers a
-   * different question: whether the server will let them in. While billing is
-   * unenforced that is true for everybody, so reading it here showed a price
-   * and a cancel button to travellers who had never subscribed.
-   */
-  /*
    * A listed tester is in without paying. Unless a month is actually running
    * (or a purchase is going through), there is nothing for them to manage —
    * including a lapsed sandbox purchase, which would otherwise show a price.
@@ -88,10 +79,31 @@ export default function Subscription() {
         <Gutter style={{ gap: space.md }}>
           <Note>You have full access as a tester. There is nothing to pay or manage.</Note>
         </Gutter>
+        {/* Deletion stays reachable from here too, as on the full screen. */}
+        <Gutter style={{ marginTop: space.lg }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push('/account/delete')}
+            hitSlop={8}
+          >
+            <T variant="small" color={colors.text.tertiary}>
+              Delete your account
+            </T>
+          </Pressable>
+        </Gutter>
       </Screen>
     );
   }
 
+  /*
+   * Nothing to manage. Sending them to the paywall is the honest answer —
+   * this screen would otherwise describe a subscription that is not there.
+   *
+   * Asked of the subscription rather than of can_use, which answers a
+   * different question: whether the server will let them in. While billing is
+   * unenforced that is true for everybody, so reading it here showed a price
+   * and a cancel button to travellers who had never subscribed.
+   */
   if (state === 'inactive' && !paidUntil) {
     return (
       <Screen>

@@ -9,6 +9,7 @@ use App\Domains\Billing\SubscriptionState;
 use App\Domains\Shared\ValueObjects\Actor;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Auth;
 
 /**
  * "Can this account use WAYOA right now?" (Subscription JEM §6).
@@ -77,7 +78,13 @@ class EntitlementService
             return false;
         }
 
-        $email = User::query()->whereKey($actor->userId)->value('email');
+        /* The request already loaded the signed-in user through the sanctum
+           guard; reuse it rather than asking the database again on every
+           entitlement read. Fall back to a lookup for any other actor. */
+        $signedIn = Auth::guard('sanctum')->user();
+        $email = $signedIn !== null && $signedIn->getAuthIdentifier() === $actor->userId
+            ? $signedIn->email
+            : User::query()->whereKey($actor->userId)->value('email');
 
         return is_string($email) && in_array(mb_strtolower(trim($email)), $testers, true);
     }
