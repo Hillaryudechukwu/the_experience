@@ -59,6 +59,7 @@
   },
   "private": true,
   "overrides": {
-    "minimatch": "11.0.10"
+    "minimatch": "11.0.10",
+    "css-what": "8.1.0"
   }
 }
