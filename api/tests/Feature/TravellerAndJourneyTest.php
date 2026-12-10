@@ -358,7 +358,7 @@ class TravellerAndJourneyTest extends TestCase
 
         /* Lands right after forActor's lookup misses, before its insert, as a parallel request would. */
         DB::listen(function ($query) use ($guest, $winnerId, &$raced) {
-            if ($raced || ! str_starts_with($query->sql, 'select') || ! str_contains($query->sql, '"traveller_profiles"')) {
+            if ($raced || ! str_starts_with($query->sql, 'select') || ! preg_match('/from [`"]?traveller_profiles[`"]?\s/i', $query->sql)) {
                 return;
             }
             $raced = true;
