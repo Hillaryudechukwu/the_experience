@@ -55,14 +55,16 @@ class ItineraryTest extends TestCase
         [$actor, $guest, $trip, $journey, $date] = $this->scenario();
         $queries = [];
         DB::listen(function ($query) use (&$queries) {
-            $queries[] = strtolower($query->sql);
+            /* Strip identifier quoting so the match survives grammar changes. */
+            $queries[] = strtolower(str_replace(['"', '`', '[', ']'], '', $query->sql));
         });
+        $trips = strtolower(DB::getTablePrefix().$trip->getTable());
 
         app(ItineraryPlanner::class)->generate($actor, $trip, ['from' => $date->toDateString(), 'to' => $date->toDateString()]);
         $second = app(ItineraryPlanner::class)->generate($actor, $trip, ['from' => $date->toDateString(), 'to' => $date->toDateString()]);
 
-        $lock = collect($queries)->search(fn ($sql) => str_contains($sql, 'from "trips"') && str_contains($sql, 'for update'));
-        $version = collect($queries)->search(fn ($sql) => str_contains($sql, 'max("version")'));
+        $lock = collect($queries)->search(fn ($sql) => str_contains($sql, "from {$trips} ") && str_contains($sql, 'for update'));
+        $version = collect($queries)->search(fn ($sql) => str_contains($sql, 'max(version)'));
 
         $this->assertNotFalse($lock, 'The trip row should be locked for update.');
         $this->assertNotFalse($version);
