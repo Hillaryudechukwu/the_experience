@@ -27,7 +27,10 @@ locking patched transitive versions (`cross-spawn` 7.1.2, `glob` 14.0.7,
 `GHSA-9j36-46c5-8qff` (`css-what`, through `react-native-svg` → `css-select`)
 were fixed by locking `css-what` 8.1.0 via override; no `react-native-svg`
 release yet depends on a fixed version, and the code is only loaded from
-`react-native-svg/css`, which the app does not import. None of those are
+`react-native-svg/css`, which the app does not import. `css-what` 8 is
+ESM-only while `css-select` 5 `require`s it: before adopting `SvgCss`/`SvgXml`,
+check it under Jest and the EAS build image's Node, and drop the override once
+`react-native-svg` depends on a fixed `css-select`. None of those are
 accepted. The baseline is:
 
 | Advisory | Severity | Dependency path | Decision |
