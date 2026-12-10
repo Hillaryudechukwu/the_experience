@@ -120,6 +120,21 @@ class WikivoyageEnricherTest extends TestCase
         $this->assertNotNull(app(WikivoyageEnricher::class)->enrich($this->candidate('Tafawa Balewa Square', 6.4764, 3.3694)));
     }
 
+    public function test_a_name_match_with_impossible_coordinates_is_not_trusted_but_wikidata_still_is(): void
+    {
+        Http::fake($this->wikivoyage(
+            '* {{see | name=Tafawa Balewa Square | lat=6.45 | long=339.4 | wikidata=Q7675218'
+            .' | content=Large ceremonial square built for independence parades.}}',
+        ));
+        $enricher = app(WikivoyageEnricher::class);
+
+        /* Missing coordinates fall back to the name; broken ones claim a place we cannot check. */
+        $this->assertNull($enricher->enrich($this->candidate('Tafawa Balewa Square', 6.4764, 3.3694)));
+        $this->assertNotNull($enricher->enrich(
+            $this->candidate('Tafawa Balewa Square', 6.4764, 3.3694, ['wikidata' => 'Q7675218']),
+        ));
+    }
+
     public function test_a_long_description_without_spaces_is_cut_rather_than_emptied(): void
     {
         Http::fake($this->wikivoyage('* {{see | name=Long Place | content='.str_repeat('x', 700).'}}'));

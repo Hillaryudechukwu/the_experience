@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Domains\Identity\Models\GuestSession;
 use App\Domains\Journeys\Models\Journey;
+use App\Domains\Shared\ValueObjects\Actor;
+use App\Domains\TravellerProfile\Models\TravellerProfile;
 use App\Domains\TravellerProfile\Services\TravellerProfileService;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
@@ -342,6 +347,34 @@ class TravellerAndJourneyTest extends TestCase
 
         $this->assertCount(31, $dates);
         $this->assertSame('2026-12-01', end($dates));
+    }
+
+    /** The app fires several requests at once after sign-in; the one that loses the race reuses the winner's profile. */
+    public function test_a_profile_created_by_a_concurrent_request_is_reused_not_duplicated(): void
+    {
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $winnerId = (string) Str::uuid();
+        $raced = false;
+
+        /* Lands right after forActor's lookup misses, before its insert, as a parallel request would. */
+        DB::listen(function ($query) use ($guest, $winnerId, &$raced) {
+            if ($raced || ! str_starts_with($query->sql, 'select') || ! str_contains($query->sql, '"traveller_profiles"')) {
+                return;
+            }
+            $raced = true;
+            DB::table('traveller_profiles')->insert([
+                'id' => $winnerId,
+                'guest_session_id' => $guest->id,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        });
+
+        $profile = app(TravellerProfileService::class)->forActor(new Actor(guestSessionId: $guest->id));
+
+        $this->assertTrue($raced);
+        $this->assertSame($winnerId, $profile->id);
+        $this->assertSame(1, TravellerProfile::where('guest_session_id', $guest->id)->count());
     }
 
     /** The profile and avatar say who is signed in; a guest is nobody yet. */
