@@ -14,6 +14,7 @@ use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Tests\Support\BuildsTravelScenarios;
 use Tests\TestCase;
@@ -46,6 +47,29 @@ class ItineraryTest extends TestCase
                 );
             }
         }
+    }
+
+    /** Two generations at once must not both claim the next version, so the trip row is locked first. */
+    public function test_the_trip_is_locked_before_the_next_version_is_chosen(): void
+    {
+        [$actor, $guest, $trip, $journey, $date] = $this->scenario();
+        $queries = [];
+        DB::listen(function ($query) use (&$queries) {
+            /* Strip identifier quoting so the match survives grammar changes. */
+            $queries[] = strtolower(str_replace(['"', '`', '[', ']'], '', $query->sql));
+        });
+        $trips = strtolower(DB::getTablePrefix().$trip->getTable());
+
+        app(ItineraryPlanner::class)->generate($actor, $trip, ['from' => $date->toDateString(), 'to' => $date->toDateString()]);
+        $second = app(ItineraryPlanner::class)->generate($actor, $trip, ['from' => $date->toDateString(), 'to' => $date->toDateString()]);
+
+        $lock = collect($queries)->search(fn ($sql) => str_contains($sql, "from {$trips} ") && str_contains($sql, 'for update'));
+        $version = collect($queries)->search(fn ($sql) => str_contains($sql, 'max(version)'));
+
+        $this->assertNotFalse($lock, 'The trip row should be locked for update.');
+        $this->assertNotFalse($version);
+        $this->assertLessThan($version, $lock, 'The lock must be taken before the version is read.');
+        $this->assertSame(2, $second->version);
     }
 
     public function test_anchors_appear_in_the_plan_as_locked_items(): void

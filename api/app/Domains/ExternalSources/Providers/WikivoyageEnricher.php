@@ -107,14 +107,24 @@ class WikivoyageEnricher implements PlaceEnricher
      */
     private function score(PlaceCandidate $candidate, array $listing): ?float
     {
-        $distance = ($listing['lat'] ?? null) !== null && ($listing['lng'] ?? null) !== null
-            ? $candidate->point->distanceTo(new GeoPoint((float) $listing['lat'], (float) $listing['lng']))
+        $lat = isset($listing['lat']) ? (float) $listing['lat'] : null;
+        $lng = isset($listing['lng']) ? (float) $listing['lng'] : null;
+        // Volunteer-edited listings carry typos like lon=216914; one bad row must not sink the page.
+        $invalidCoordinates = ($lat !== null && abs($lat) > 90) || ($lng !== null && abs($lng) > 180);
+        $distance = $lat !== null && $lng !== null && ! $invalidCoordinates
+            ? $candidate->point->distanceTo(new GeoPoint($lat, $lng))
             : null;
 
         $wikidata = $candidate->externalRefs['wikidata'] ?? null;
 
         if ($wikidata !== null && $wikidata === ($listing['wikidata'] ?? null)) {
             return 0.0;
+        }
+
+        /* Broken coordinates are not missing ones: the listing claimed a
+           position we cannot check, so its name alone is not enough. */
+        if ($invalidCoordinates) {
+            return null;
         }
 
         $match = PlaceNameMatcher::NONE;

@@ -420,6 +420,9 @@ class ItineraryPlanner
         $this->assertNoAnchorConflicts($plans, $journey);
 
         return DB::transaction(function () use ($trip, $plans, $makeCurrent) {
+            // Serialise concurrent generations for one trip so they can't both claim the next version.
+            $trip->newQuery()->whereKey($trip->getKey())->lockForUpdate()->first();
+
             if ($makeCurrent) {
                 $trip->itineraries()->update(['is_current' => false]);
             }
