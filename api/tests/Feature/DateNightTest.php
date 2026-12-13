@@ -12,6 +12,7 @@ use App\Domains\Shared\ValueObjects\Actor;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
 use Tests\Support\BuildsTravelScenarios;
 use Tests\TestCase;
 
@@ -181,6 +182,35 @@ class DateNightTest extends TestCase
         $this->assertStringContainsString('No dinner', $response->json('notice'));
     }
 
+    public function test_a_farmers_market_open_at_dinner_is_not_the_meal(): void
+    {
+        $this->evening();
+
+        /* Closer than the bistro, tagged as food the way ingestion tags a market,
+           and open through the evening. Hours must not be what keeps it out. */
+        $this->experience($this->destination, [
+            'slug' => 'farmers-market',
+            'title' => 'Maitama Farmers Market',
+            'kind' => 'market',
+            'categories' => ['food_experience', 'local_favourite', 'free'],
+            'interest_affinity' => ['food' => 98, 'local_life' => 85],
+            'mood_affinity' => ['hungry' => 90, 'social' => 85, 'romantic' => 90],
+            'romance_score' => 90,
+            'is_free' => true,
+            'min_duration_minutes' => 30,
+            'expected_duration_minutes' => 60,
+            'max_duration_minutes' => 120,
+            'opening_hours' => $this->openAllWeek('08:00', '23:00'),
+            'lat' => 51.5074, 'lng' => -0.1278,
+        ]);
+
+        $response = $this->plan(['date' => '2026-11-03'])->assertOk();
+        $stops = $response->json('data.stops');
+
+        $this->assertSame('Candlelit bistro', $this->dinner($stops));
+        $this->assertNotContains('Maitama Farmers Market', $this->titles($stops));
+    }
+
     public function test_planning_a_date_neither_writes_nor_reads_live_intent(): void
     {
         $this->evening();
@@ -328,7 +358,7 @@ class DateNightTest extends TestCase
         $this->plan([])->assertStatus(422)->assertJsonValidationErrors('date');
     }
 
-    private function plan(array $body, array $headers = []): \Illuminate\Testing\TestResponse
+    private function plan(array $body, array $headers = []): TestResponse
     {
         return $this->postJson('/api/discovery/date-night', array_merge([
             'destination_id' => $this->destination->id,
@@ -346,6 +376,21 @@ class DateNightTest extends TestCase
         }
 
         return null;
+    }
+
+    /** Chosen stops and the alternatives offered for each of them. */
+    private function titles(array $stops): array
+    {
+        $titles = [];
+
+        foreach ($stops as $stop) {
+            $titles[] = $stop['experience']['title'];
+            foreach ($stop['alternatives'] as $alternative) {
+                $titles[] = $alternative['title'];
+            }
+        }
+
+        return $titles;
     }
 
     /** A first stop, a dinner and a nightcap, all a short walk apart and open late. */

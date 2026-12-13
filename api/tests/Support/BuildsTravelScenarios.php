@@ -25,7 +25,7 @@ trait BuildsTravelScenarios
     protected function destination(array $attributes = []): Destination
     {
         return Destination::create(array_merge([
-            'slug' => 'testville-' . Str::random(6),
+            'slug' => 'testville-'.Str::random(6),
             'name' => 'Testville',
             'country' => 'Testland',
             'country_code' => 'GB',
@@ -41,13 +41,13 @@ trait BuildsTravelScenarios
     {
         $this->seed(CategorySeeder::class);
 
-        $slug = $attributes['slug'] ?? 'exp-' . Str::random(8);
+        $slug = $attributes['slug'] ?? 'exp-'.Str::random(8);
         $categories = $attributes['categories'] ?? [];
         unset($attributes['categories']);
 
         $place = Place::create([
             'destination_id' => $destination->id,
-            'slug' => 'place-' . $slug,
+            'slug' => 'place-'.$slug,
             'name' => $attributes['title'] ?? 'Test place',
             'normalised_name' => $this->normalise($attributes['title'] ?? 'Test place'),
             'lat' => $attributes['lat'] ?? 51.5074,
@@ -61,6 +61,7 @@ trait BuildsTravelScenarios
             'rating_source' => array_key_exists('rating', $attributes) && $attributes['rating'] === null ? null : 'test_fixture',
             'rating_verified_at' => array_key_exists('rating', $attributes) && $attributes['rating'] === null ? null : CarbonImmutable::now(),
             'accessibility' => $attributes['accessibility'] ?? [],
+            'kind' => $attributes['kind'] ?? 'attraction',
         ]);
 
         $experience = Experience::create(array_merge([
@@ -89,7 +90,7 @@ trait BuildsTravelScenarios
             'best_time_of_day' => [],
             'data_source' => 'test_fixture',
             'verified_at' => CarbonImmutable::now(),
-        ], collect($attributes)->except(['lat', 'lng', 'opening_hours', 'rating', 'rating_count', 'accessibility'])->all()));
+        ], collect($attributes)->except(['lat', 'lng', 'opening_hours', 'rating', 'rating_count', 'accessibility', 'kind'])->all()));
 
         if ($categories !== []) {
             $experience->categories()->sync(ExperienceCategory::whereIn('key', $categories)->pluck('id')->all());
