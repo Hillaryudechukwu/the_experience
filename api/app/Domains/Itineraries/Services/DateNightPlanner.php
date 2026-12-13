@@ -361,18 +361,20 @@ class DateNightPlanner
     /**
      * Which slot a candidate can fill — dinner first, so a restaurant is never an opener.
      *
-     * A market is tagged as food, and its affinity says so, but it is not a
-     * meal. Leaving it eligible books a farmers market as dinner.
+     * A slot can rule out kinds of place. A market is tagged as food, and its
+     * affinity says so, but it is not a meal: it may still open or close the
+     * evening when its categories say it can.
      */
     private function roleOf(ExperienceCandidate $candidate, array $config): ?string
     {
-        if ($candidate->experience->place?->kind === 'market') {
-            return null;
-        }
-
+        $kind = $candidate->experience->place?->kind;
         $isFood = ($candidate->experience->interest_affinity['food'] ?? 0) >= 70;
 
         foreach (['dinner', 'nightcap', 'opener'] as $role) {
+            if (in_array($kind, $config['stops'][$role]['exclude_kinds'] ?? [], true)) {
+                continue;
+            }
+
             if ($role === 'dinner' && $isFood) {
                 return 'dinner';
             }
