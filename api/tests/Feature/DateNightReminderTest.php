@@ -198,6 +198,29 @@ class DateNightReminderTest extends TestCase
         $this->assertSame(0, NotificationOutbox::query()->count());
     }
 
+    public function test_a_market_sent_with_an_uppercase_id_is_still_refused_as_dinner(): void
+    {
+        $market = $this->experience($this->destination, [
+            'slug' => 'farmers-market',
+            'title' => 'Maitama Farmers Market',
+            'kind' => 'market',
+        ]);
+
+        $this->postJson("/api/itineraries/{$this->itinerary->id}/date-night", [
+            'date' => '2026-11-07',
+            'stops' => [[
+                'role' => 'dinner',
+                'experience_id' => strtoupper($market->id),
+                'starts_at' => CarbonImmutable::parse('2026-11-07 20:15', 'Europe/London')->toIso8601String(),
+                'ends_at' => CarbonImmutable::parse('2026-11-07 22:00', 'Europe/London')->toIso8601String(),
+            ]],
+        ], $this->headers)
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('stops.0.experience_id');
+
+        $this->assertSame(0, ItineraryItem::query()->count());
+    }
+
     public function test_a_market_can_still_be_saved_as_the_first_stop(): void
     {
         $this->places['opener'] = $this->experience($this->destination, [

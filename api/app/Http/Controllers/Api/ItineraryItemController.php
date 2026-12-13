@@ -196,13 +196,6 @@ class ItineraryItemController extends ApiController
     }
 
     /**
-     * The evening's stops must run one after another, and must not land on
-     * anything already in the trip — a second date night on the same evening
-     * included. Fixed commitments are checked separately, with their buffers.
-     *
-     * @param  list<TimeWindow>  $windows  in order
-     */
-    /**
      * The planner never puts an excluded kind of place in a slot, but a plan
      * made before a rule changed, or any client, can still send one: a market
      * saved as dinner. The same config decides both.
@@ -215,12 +208,13 @@ class ItineraryItemController extends ApiController
             ->with('place:id,kind')
             ->whereIn('id', array_column($stops, 'experience_id'))
             ->get(['id', 'place_id'])
-            ->mapWithKeys(fn (Experience $experience) => [$experience->id => $experience->place?->kind]);
+            ->mapWithKeys(fn (Experience $experience) => [strtolower($experience->id) => $experience->place?->kind]);
 
         $errors = [];
         foreach ($stops as $i => $stop) {
             $excluded = config("experience.date_night.stops.{$stop['role']}.exclude_kinds", []);
-            if (in_array($kinds[$stop['experience_id']] ?? null, $excluded, true)) {
+            /* The uuid rule takes either case, the column matches either, and the key is lowercase. */
+            if (in_array($kinds[strtolower($stop['experience_id'])] ?? null, $excluded, true)) {
                 $errors["stops.{$i}.experience_id"] = "That place cannot be the {$stop['role']} of a date night.";
             }
         }
@@ -230,6 +224,13 @@ class ItineraryItemController extends ApiController
         }
     }
 
+    /**
+     * The evening's stops must run one after another, and must not land on
+     * anything already in the trip — a second date night on the same evening
+     * included. Fixed commitments are checked separately, with their buffers.
+     *
+     * @param  list<TimeWindow>  $windows  in order
+     */
     private function assertEveningFits(Itinerary $itinerary, array $windows, string $timezone): void
     {
         foreach ($windows as $i => $window) {
