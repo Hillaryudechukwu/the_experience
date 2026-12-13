@@ -46,6 +46,8 @@
     means, who else sees it, and how to get rid of it.
   </p>
 
+  @include('legal.app-store')
+
   <h2>What we collect</h2>
 
   <table>
