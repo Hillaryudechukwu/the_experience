@@ -226,6 +226,18 @@ class DateNightTest extends TestCase
         $this->assertSame('opener', collect($stops)->firstWhere('experience.title', 'Maitama Farmers Market')['role'] ?? null);
     }
 
+    public function test_a_market_tagged_nightlife_can_still_close_the_evening(): void
+    {
+        $this->evening(withNightcap: false);
+        $this->farmersMarket(['categories' => ['food_experience', 'nightlife']]);
+
+        $response = $this->plan(['date' => '2026-11-03'])->assertOk();
+        $stops = $response->json('data.stops');
+
+        $this->assertSame('Candlelit bistro', $this->dinner($stops));
+        $this->assertSame('nightcap', collect($stops)->firstWhere('experience.title', 'Maitama Farmers Market')['role'] ?? null);
+    }
+
     public function test_planning_a_date_neither_writes_nor_reads_live_intent(): void
     {
         $this->evening();
@@ -429,7 +441,7 @@ class DateNightTest extends TestCase
     }
 
     /** A first stop, a dinner and a nightcap, all a short walk apart and open late. */
-    private function evening(bool $nightcapFarAway = false, bool $withOpener = true): void
+    private function evening(bool $nightcapFarAway = false, bool $withOpener = true, bool $withNightcap = true): void
     {
         if ($withOpener) {
             $this->experience($this->destination, [
@@ -458,16 +470,18 @@ class DateNightTest extends TestCase
             'lat' => 51.5078, 'lng' => -0.1281,
         ]);
 
-        $this->experience($this->destination, [
-            'slug' => 'wine-bar',
-            'title' => 'Wine bar',
-            'categories' => ['nightlife'],
-            'mood_affinity' => ['romantic' => 80],
-            'romance_score' => 80,
-            'expected_duration_minutes' => 50,
-            'opening_hours' => $this->openAllWeek('16:00', '23:59'),
-            'lat' => $nightcapFarAway ? 51.5500 : 51.5080,
-            'lng' => $nightcapFarAway ? -0.1900 : -0.1283,
-        ]);
+        if ($withNightcap) {
+            $this->experience($this->destination, [
+                'slug' => 'wine-bar',
+                'title' => 'Wine bar',
+                'categories' => ['nightlife'],
+                'mood_affinity' => ['romantic' => 80],
+                'romance_score' => 80,
+                'expected_duration_minutes' => 50,
+                'opening_hours' => $this->openAllWeek('16:00', '23:59'),
+                'lat' => $nightcapFarAway ? 51.5500 : 51.5080,
+                'lng' => $nightcapFarAway ? -0.1900 : -0.1283,
+            ]);
+        }
     }
 }
