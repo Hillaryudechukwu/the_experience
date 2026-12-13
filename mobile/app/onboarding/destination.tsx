@@ -3,7 +3,7 @@ import { ActivityIndicator, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { useActivateDestination, useDestinationImport, useDestinations, useRetryDestinationImport } from '../../src/api/hooks';
-import { http } from '../../src/api/client';
+import { ApiError, http } from '../../src/api/client';
 import type { UncoveredPlace } from '../../src/api/types';
 import { Icon } from '../../src/components/Icon';
 import { OnboardingChrome, OnboardingIntro } from '../../src/components/OnboardingChrome';
@@ -42,6 +42,7 @@ export default function Destination() {
   const [query, setQuery] = useState('');
   const [locating, setLocating] = useState(false);
   const [locationNote, setLocationNote] = useState<string | null>(null);
+  const [prepareNote, setPrepareNote] = useState<string | null>(null);
   const [worldwide, setWorldwide] = useState(false);
   const session = useSession();
   const activate = useActivateDestination();
@@ -194,10 +195,20 @@ export default function Destination() {
        Ignore taps while one is already on its way. */
     if (activate.isPending) return;
 
-    const result = await activate.mutateAsync(candidate.candidate_token);
+    setPrepareNote(null);
 
-    if (result.import_id) {
-      await setDestinationImport(result.import_id);
+    try {
+      const result = await activate.mutateAsync(candidate.candidate_token);
+
+      if (result.import_id) {
+        await setDestinationImport(result.import_id);
+      }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'Could not prepare that city.';
+      setPrepareNote(message);
+      if (cause instanceof ApiError && cause.status === 402) {
+        router.push('/paywall');
+      }
     }
   };
 
@@ -239,6 +250,12 @@ export default function Destination() {
         {locationNote ? (
           <View style={{ marginTop: space.sm }}>
             <Note>{locationNote}</Note>
+          </View>
+        ) : null}
+
+        {prepareNote ? (
+          <View style={{ marginTop: space.sm }}>
+            <Note tone="warning">{prepareNote}</Note>
           </View>
         ) : null}
 

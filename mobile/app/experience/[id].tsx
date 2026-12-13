@@ -6,10 +6,13 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   newIdempotencyKey,
   recordEvents,
+  useAddTripItem,
   useAvailability,
   useCreateBooking,
+  useCreateTrip,
   useExperience,
   useJournal,
+  useJourney,
   useMarkComplete,
   useToggleSave,
   useWriteJournal,
@@ -37,6 +40,7 @@ import { confirmAction, showAlert } from '../../src/lib/alert';
 import { clock, minutesLabel, sourceLabel, titleCase } from '../../src/lib/format';
 import { registerForPush } from '../../src/lib/push';
 import { shareExperience } from '../../src/lib/share';
+import { useSession } from '../../src/store/session';
 import { elevation, radius, space, TOUCH_TARGET, useTheme } from '../../src/theme';
 import { useBackTo } from '../../src/lib/navigation';
 
@@ -54,6 +58,12 @@ export default function ExperienceScreen() {
   const router = useRouter();
   const goBack = useBackTo('/(tabs)');
   const insets = useSafeAreaInsets();
+
+  const session = useSession();
+  const { data: journey } = useJourney(session.journeyId);
+  const createTrip = useCreateTrip();
+  const addToDay = useAddTripItem();
+  const adding = createTrip.isPending || addToDay.isPending;
 
   const { data, isLoading, isError, error } = useExperience(id!);
   const toggleSave = useToggleSave(id!);
@@ -117,9 +127,38 @@ export default function ExperienceScreen() {
   const status = openingStatus(dynamic.opening_hours.known, dynamic.opening_hours.open_now, dynamic.opening_hours.closes_at);
 
   /* Adaptive CTA (Figma: 20) — what this place actually needs next. */
+  const addThisToTheDay = async () => {
+    if (adding) return;
+
+    try {
+      let tripId = session.tripId;
+      if (!tripId) {
+        if (!session.journeyId) {
+          router.push('/(tabs)/trip');
+          return;
+        }
+        const created = await createTrip.mutateAsync(session.journeyId);
+        await session.setTrip(created.id);
+        tripId = created.id;
+      }
+
+      const timezone = journey?.destination.timezone ?? session.destinationTimezone ?? 'UTC';
+      const date = dayForStay(journey?.starts_on, journey?.ends_on, timezone);
+      await addToDay.mutateAsync({
+        tripId,
+        experience_id: data.id,
+        date,
+        starts_at: startFor(date, descriptive.best_time_of_day),
+      });
+      router.push('/(tabs)/trip');
+    } catch (cause) {
+      showAlert('Could not add this', cause instanceof Error ? cause.message : 'Try again in a moment.');
+    }
+  };
+
   const primaryCta = dynamic.offers.length > 0
     ? { label: 'Check tickets', onPress: () => setExpanded('offers') }
-    : { label: 'Add to my day', onPress: () => router.push('/(tabs)/trip') };
+    : { label: adding ? 'Adding…' : 'Add to my day', onPress: () => void addThisToTheDay() };
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background.base }}>
@@ -977,6 +1016,33 @@ function OfferCard({ offer, experienceId }: { offer: Offer; experienceId: string
       </Sheet>
     </Card>
   );
+}
+
+/** Today if the stay covers it, otherwise the first day of the stay. */
+function dayForStay(starts: string | null | undefined, ends: string | null | undefined, timezone: string): string {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+
+  if (starts && ends && today >= starts && today <= ends) return today;
+  return starts ?? today;
+}
+
+/** A sunset place goes on the day at 17:00, not whenever the screen was opened. */
+function startFor(date: string, best: string[]): string {
+  const laterOnly = best.length > 0 && best.every((slot) => slot === 'golden_hour' || slot === 'evening' || slot === 'night');
+  const clock = laterOnly
+    ? '17:00:00'
+    : best.includes('morning')
+      ? '10:00:00'
+      : best.includes('evening') || best.includes('night')
+        ? '18:30:00'
+        : '14:00:00';
+
+  return `${date}T${clock}`;
 }
 
 function Meter({ label, value, inverted }: { label: string; value: number; inverted?: boolean }) {

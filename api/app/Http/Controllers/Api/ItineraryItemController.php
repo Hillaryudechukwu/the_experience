@@ -11,6 +11,7 @@ use App\Domains\Notifications\Services\NotificationEnqueuer;
 use App\Domains\Shared\ValueObjects\TimeWindow;
 use App\Domains\Trips\Models\Itinerary;
 use App\Domains\Trips\Models\ItineraryItem;
+use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -32,7 +33,7 @@ class ItineraryItemController extends ApiController
             'starts_at' => ['required', 'date'],
         ]);
 
-        $model = Itinerary::with('trip.journey.anchors', 'days')->findOrFail($itinerary);
+        $model = Itinerary::with('trip.journey.destination', 'trip.journey.anchors', 'days')->findOrFail($itinerary);
         $this->assertOwned($request, $model);
 
         $item = $this->add(
@@ -40,7 +41,43 @@ class ItineraryItemController extends ApiController
             $model,
             Experience::findOrFail($data['experience_id']),
             $data['date'],
-            CarbonImmutable::parse($data['starts_at']),
+            $this->localStart($model, $data['starts_at']),
+            null,
+            'You added this',
+        );
+
+        return response()->json(['data' => $this->present($item)], 201);
+    }
+
+    /**
+     * Add one place to the trip, creating the plan first if there is not one
+     * yet. "Add to my day" has to land on the day, not on an empty screen.
+     */
+    public function storeOnTrip(Request $request, string $trip): JsonResponse
+    {
+        $data = $request->validate([
+            'experience_id' => ['required', 'uuid', 'exists:experiences,id'],
+            'date' => ['required', 'date'],
+            'starts_at' => ['required', 'date'],
+        ]);
+
+        $model = Trip::with('journey.destination', 'journey.anchors')->ownedBy($this->actor($request))->findOrFail($trip);
+        $itinerary = $model->currentItinerary() ?? $model->itineraries()->create([
+            'version' => ((int) $model->itineraries()->max('version')) + 1,
+            'generated_at' => CarbonImmutable::now(),
+            'engine_version' => config('experience.itinerary.engine_version'),
+            'objective_value' => 0,
+            'diagnostics' => ['source' => 'added'],
+            'is_current' => true,
+        ]);
+        $itinerary->setRelation('trip', $model);
+
+        $item = $this->add(
+            $request,
+            $itinerary,
+            Experience::findOrFail($data['experience_id']),
+            $data['date'],
+            $this->localStart($itinerary, $data['starts_at']),
             null,
             'You added this',
         );
@@ -154,6 +191,14 @@ class ItineraryItemController extends ApiController
         $this->notifications->withdrawDateNightReminder($model);
 
         return response()->json(['status' => 'deleted']);
+    }
+
+    /** A clock time with no offset is the destination's time, not UTC. */
+    private function localStart(Itinerary $itinerary, string $startsAt): CarbonImmutable
+    {
+        $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
+
+        return CarbonImmutable::parse($startsAt, $timezone);
     }
 
     /** Without an end, the item runs for the experience's usual length. */

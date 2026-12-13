@@ -136,6 +136,7 @@ Route::middleware(['guest.actor', 'throttle:api'])->group(function () {
         Route::post('trips', [TripController::class, 'store']);
         Route::get('trips/{trip}', [TripController::class, 'show']);
         Route::post('trips/{trip}/generate-itinerary', [TripController::class, 'generateItinerary']);
+        Route::post('trips/{trip}/items', [ItineraryItemController::class, 'storeOnTrip']);
         Route::post('trips/{trip}/replan', [TripController::class, 'replan']);
         Route::post('trips/{trip}/itineraries/{itinerary}/accept', [TripController::class, 'acceptReplan']);
 

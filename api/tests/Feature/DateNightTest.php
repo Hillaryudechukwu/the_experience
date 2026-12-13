@@ -134,6 +134,8 @@ class DateNightTest extends TestCase
             'interest_affinity' => ['food' => 95],
             'mood_affinity' => ['romantic' => 100],
             'romance_score' => 100,
+            'is_free' => false,
+            'price_from_minor' => 6000,
             'expected_duration_minutes' => 100,
             'opening_hours' => $closedSaturday,
             'lat' => 51.5076, 'lng' => -0.1279,
@@ -164,6 +166,29 @@ class DateNightTest extends TestCase
         $response = $this->plan(['date' => '2026-11-02'])->assertOk();
 
         $this->assertNotContains('nightcap', array_column($response->json('data.stops'), 'role'));
+        $this->assertStringContainsString('drink', $response->json('notice'));
+    }
+
+    public function test_a_free_hall_does_not_replace_a_paid_dinner_when_the_budget_is_not_low(): void
+    {
+        $this->evening();
+        $this->experience($this->destination, [
+            'slug' => 'free-hall',
+            'title' => 'Free food hall',
+            'categories' => ['food_experience'],
+            'interest_affinity' => ['food' => 99],
+            'mood_affinity' => ['romantic' => 100],
+            'romance_score' => 100,
+            'is_free' => true,
+            'expected_duration_minutes' => 90,
+            'opening_hours' => $this->openAllWeek('12:00', '23:59'),
+            'lat' => 51.5077,
+            'lng' => -0.1280,
+        ]);
+
+        $response = $this->plan(['date' => '2026-11-02', 'budget' => 'relaxed'])->assertOk();
+
+        $this->assertSame('Candlelit bistro', $this->dinner($response->json('data.stops')));
     }
 
     public function test_no_dinner_that_fits_says_so(): void

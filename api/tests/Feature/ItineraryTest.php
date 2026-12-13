@@ -108,6 +108,97 @@ class ItineraryTest extends TestCase
         $this->assertStringContainsString('clashes', $response->json('message'));
     }
 
+    public function test_a_sunset_place_is_held_until_late_in_the_day(): void
+    {
+        $destination = $this->destination();
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+        $date = CarbonImmutable::now('Europe/London')->addDay()->startOfDay();
+
+        $journey = $this->journey($destination, $actor, [
+            'reason' => 'romantic',
+            'starts_on' => $date->toDateString(),
+            'ends_on' => $date->toDateString(),
+        ]);
+
+        $this->experience($destination, [
+            'slug' => 'morning-gallery',
+            'title' => 'Morning gallery',
+            'best_time_of_day' => ['morning'],
+            'expected_duration_minutes' => 60,
+            'interest_affinity' => ['culture' => 90],
+            'uniqueness' => 80,
+            'iconic_weight' => 80,
+            'value_signal' => 80,
+            'categories' => ['culture'],
+            'lat' => 51.5080,
+            'lng' => -0.1280,
+        ]);
+        $this->experience($destination, [
+            'slug' => 'sunset-viewpoint',
+            'title' => 'Sunset viewpoint',
+            'best_time_of_day' => ['golden_hour', 'evening'],
+            'expected_duration_minutes' => 40,
+            'min_duration_minutes' => 20,
+            'romance_score' => 95,
+            'interest_affinity' => ['photography' => 95],
+            'mood_affinity' => ['romantic' => 95],
+            'uniqueness' => 90,
+            'categories' => ['romantic'],
+            'lat' => 51.5090,
+            'lng' => -0.1285,
+        ]);
+
+        $trip = Trip::create(array_merge($actor->ownerAttributes(), [
+            'journey_id' => $journey->id,
+            'title' => 'Sunset day',
+        ]));
+
+        $itinerary = app(ItineraryPlanner::class)->generate($actor, $trip, [
+            'from' => $date->toDateString(),
+            'to' => $date->toDateString(),
+        ]);
+
+        $sunset = $itinerary->days->flatMap->items->firstWhere('title', 'Sunset viewpoint');
+        $this->assertNotNull($sunset, 'The sunset place should be on the day.');
+        $start = CarbonImmutable::parse($sunset->starts_at)->setTimezone('Europe/London');
+        $this->assertGreaterThanOrEqual(18, (int) $start->format('G'), 'A sunset place starts in the evening, not the morning.');
+    }
+
+    public function test_adding_to_a_trip_with_no_plan_yet_puts_the_place_on_that_day(): void
+    {
+        $destination = $this->destination();
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+        $date = CarbonImmutable::parse('2026-12-14', 'Europe/London');
+
+        $journey = $this->journey($destination, $actor, [
+            'starts_on' => $date->toDateString(),
+            'ends_on' => $date->toDateString(),
+        ]);
+        $experience = $this->experience($destination, [
+            'slug' => 'viewpoint',
+            'title' => 'Sunset viewpoint',
+            'expected_duration_minutes' => 40,
+        ]);
+        $trip = Trip::create(array_merge($actor->ownerAttributes(), [
+            'journey_id' => $journey->id,
+            'title' => 'Lisbon',
+        ]));
+
+        $this->postJson("/api/trips/{$trip->id}/items", [
+            'experience_id' => $experience->id,
+            'date' => $date->toDateString(),
+            'starts_at' => '2026-12-14T17:00:00',
+        ], ['X-Guest-Token' => $guest->token])->assertCreated();
+
+        $item = $trip->fresh()->currentItinerary()->days->flatMap->items->first();
+        $this->assertSame('Sunset viewpoint', $item->title);
+        $this->assertTrue(
+            CarbonImmutable::parse($item->starts_at)->setTimezone('Europe/London')->equalTo($date->setTime(17, 0)),
+        );
+    }
+
     public function test_an_item_in_a_genuinely_free_slot_is_accepted(): void
     {
         [$actor, $guest, $trip, $journey, $date] = $this->scenario();

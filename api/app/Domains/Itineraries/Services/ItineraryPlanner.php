@@ -144,6 +144,12 @@ class ItineraryPlanner
             fn (ExperienceCandidate $c) => ! in_array($c->experience->id, $alreadyPlaced, true),
         ));
 
+        /* A viewpoint that is only worth it at sunset must not be spent at
+           11:00 just because the morning slot is filled first. One place is
+           held until that hour, and the rest of the day is planned around it. */
+        $notBefore = $this->laterNotBefore($date, $this->sunsetOn($date, $baseContext));
+        $holding = $this->hasLaterOnly($pool) && $this->windowReaches($windows, $notBefore);
+
         $budgetRemaining = $journey->daily_budget_minor;
         $usedCategories = [];
         $consecutiveHighEnergy = 0;
@@ -153,6 +159,14 @@ class ItineraryPlanner
             $position = $this->startingPointFor($window, $anchors, $journey);
 
             while ($plan->experienceCount() < $maxItems) {
+                $onlyLater = $holding && $plan->experienceCount() >= $maxItems - 1;
+                if ($onlyLater && $cursor < $notBefore) {
+                    if ($notBefore >= $window->end) {
+                        break;
+                    }
+                    $cursor = $notBefore;
+                }
+
                 $remaining = new TimeWindow($cursor, $window->end);
                 if ($remaining->minutes() < 30) {
                     break;
@@ -166,9 +180,17 @@ class ItineraryPlanner
                     $consecutiveHighEnergy,
                     $position,
                     $remaining,
+                    $holding ? $notBefore : null,
+                    $onlyLater,
                 );
 
                 if ($best === null) {
+                    /* Nothing left that belongs in the morning. Move to the
+                       held hour instead of ending the day without it. */
+                    if ($holding && $cursor < $notBefore && $notBefore < $window->end) {
+                        $cursor = $notBefore;
+                        continue;
+                    }
                     break;
                 }
 
@@ -192,6 +214,9 @@ class ItineraryPlanner
                 ]);
 
                 $plan->objective += $score;
+                if ($this->isLaterOnly($candidate)) {
+                    $holding = false;
+                }
                 $pool = array_values(array_filter($pool, fn ($c) => $c->experience->id !== $candidate->experience->id));
                 $usedCategories = array_merge($usedCategories, $candidate->categoryKeys);
                 $consecutiveHighEnergy = $candidate->experience->energy_level === 'high' ? $consecutiveHighEnergy + 1 : 0;
@@ -228,6 +253,8 @@ class ItineraryPlanner
         int $consecutiveHighEnergy,
         ?GeoPoint $position,
         TimeWindow $remaining,
+        ?CarbonImmutable $laterNotBefore = null,
+        bool $onlyLater = false,
     ): ?array {
         $beam = (int) config('experience.itinerary.beam_width', 4);
         $energyLimit = (int) config('experience.itinerary.consecutive_high_energy_limit', 2);
@@ -236,6 +263,15 @@ class ItineraryPlanner
 
         foreach ($pool as $candidate) {
             if ($candidate->point === null) {
+                continue;
+            }
+
+            $laterOnly = $this->isLaterOnly($candidate);
+            if ($onlyLater && ! $laterOnly) {
+                continue;
+            }
+            /* Still morning: leave the sunset place in the pool for its hour. */
+            if ($laterNotBefore !== null && $laterOnly && $remaining->start < $laterNotBefore) {
                 continue;
             }
 
@@ -297,6 +333,55 @@ class ItineraryPlanner
         }
 
         return [$winner[0], $winner[1], $winner[2]];
+    }
+
+    /** A place whose listed times are only sunset, evening, or night. */
+    private function isLaterOnly(ExperienceCandidate $candidate): bool
+    {
+        $best = array_values(array_filter((array) $candidate->experience->best_time_of_day, 'is_string'));
+
+        return $best !== [] && array_diff($best, ['golden_hour', 'evening', 'night']) === [];
+    }
+
+    /** @param list<ExperienceCandidate> $pool */
+    private function hasLaterOnly(array $pool): bool
+    {
+        foreach ($pool as $candidate) {
+            if ($this->isLaterOnly($candidate)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @param list<TimeWindow> $windows */
+    private function windowReaches(array $windows, CarbonImmutable $moment): bool
+    {
+        foreach ($windows as $window) {
+            if ($window->end > $moment->addMinutes(30)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Clock time of the forecast sunset, on the day being planned. */
+    private function sunsetOn(CarbonImmutable $date, ScoringContext $context): ?CarbonImmutable
+    {
+        $sunset = $context->weather?->sunset;
+        if ($sunset === null) {
+            return null;
+        }
+
+        return $date->setTimezone($sunset->getTimezone())->setTime((int) $sunset->format('G'), (int) $sunset->format('i'));
+    }
+
+    /** When a sunset place may start: 45 minutes before sunset, or 18:00 when there is no forecast. */
+    private function laterNotBefore(CarbonImmutable $date, ?CarbonImmutable $sunset): CarbonImmutable
+    {
+        return $sunset !== null ? $sunset->subMinutes(45) : $date->setTime(18, 0);
     }
 
     /** @return list<TimeWindow> */
