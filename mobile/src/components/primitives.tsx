@@ -419,37 +419,57 @@ export function SectionHeader({
   caption,
   action,
   onAction,
+  stacked = false,
   style,
 }: {
   title: string;
   caption?: string;
   action?: string;
   onAction?: () => void;
+  /** Put the action under the title, for titles long enough to crowd it. */
+  stacked?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
   const colors = useTheme();
 
-  return (
-    <View style={[{ marginTop: space.xxl, marginBottom: space.sm, gap: 2 }, style]}>
+  const link = action ? (
+    <Pressable
+      onPress={onAction}
+      hitSlop={10}
+      accessibilityRole="button"
+      style={stacked ? { alignSelf: 'flex-start', marginTop: 2 } : undefined}
+    >
+      <T variant="smallStrong" color={colors.action.primary}>
+        {action}
+      </T>
+    </Pressable>
+  ) : null;
+
+  const heading = (
+    <>
       <T variant="h3">{title}</T>
       {caption ? (
         <T variant="small" color={colors.text.secondary}>
           {caption}
         </T>
       ) : null}
-      {action ? (
-        <Pressable
-          onPress={onAction}
-          hitSlop={10}
-          accessibilityRole="button"
-          style={{ alignSelf: 'flex-start', marginTop: 2 }}
-        >
-          <T variant="smallStrong" color={colors.action.primary}>
-            {action}
-          </T>
-        </Pressable>
-      ) : null}
-    </View>
+    </>
+  );
+
+  if (stacked) {
+    return (
+      <View style={[{ marginTop: space.xxl, marginBottom: space.sm, gap: 2 }, style]}>
+        {heading}
+        {link}
+      </View>
+    );
+  }
+
+  return (
+    <Row justify="space-between" align="flex-end" style={[{ marginTop: space.xxl, marginBottom: space.sm }, style]}>
+      <View style={{ flex: 1, gap: 2 }}>{heading}</View>
+      {link}
+    </Row>
   );
 }
 

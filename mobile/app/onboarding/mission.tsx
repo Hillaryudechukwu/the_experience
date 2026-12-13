@@ -27,13 +27,15 @@ export default function Mission() {
   const destinationName = useSession((s) => s.destinationName);
   const purpose = reasonLabel(draft.reason);
 
-  const { data, isFetching, isError, refetch, isRefetching } = useMissionSuggestions(
+  const { data, isFetching, isError, refetch, isRefetching, failureCount } = useMissionSuggestions(
     draft.reason,
     destinationName,
     draft.familiarity,
   );
 
-  const waiting = (isFetching || isRefetching) && !data;
+  /* Only the first attempt is held: once it has failed (retries, or Tap to
+     retry), the defaults stay up as the error card promises. */
+  const waiting = (isFetching || isRefetching) && !data && !isError && failureCount === 0;
   /* Hold the playbook lines until the request settles, so they do not appear
      and then get replaced by the tailored set. */
   const suggestions = data?.suggestions?.length

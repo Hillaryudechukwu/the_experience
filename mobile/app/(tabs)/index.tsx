@@ -108,19 +108,22 @@ export default function Discover() {
   /* What the API records this surface as, which is not what the route is
      called: the routes are hyphenated, the recorded names are snake_case. */
   const surfaceLabel = SURFACE_LABEL[surface];
-  const { data: journey } = useJourney(session.journeyId);
-  /* Before the stay, "near you" is wherever the phone is, which is not the trip. */
+  const { data: journey, isLoading: journeyLoading } = useJourney(session.journeyId);
+  /* Before the stay, "near you" is wherever the phone is, which is not the trip.
+     Wait for the journey, or the first request goes out from the phone and is
+     then thrown away. */
+  const journeySettled = !session.journeyId || !journeyLoading;
   const todayInCity = isoDate(new Date(), session.destinationTimezone ?? undefined);
   const stayAhead = !!journey?.starts_on && journey.starts_on > todayInCity;
-  const place = stayAhead ? { here: false as const } : {};
+  const place = useMemo(() => (stayAhead ? { here: false as const } : {}), [stayAhead]);
   const payload = useMemo(
     () => (window ? { window_minutes: window, ...place } : mood ? { mood, ...place } : { ...place }),
-    [window, mood, stayAhead],
+    [window, mood, place],
   );
 
-  const discovery = useDiscovery(surface as 'now', payload);
-  const hiddenGems = useDiscovery('now', { categories: ['hidden_gem'], limit: 6, ...place }, !window && !mood);
-  const freeNearby = useDiscovery('now', { free_only: true, limit: 6, ...place }, !window && !mood);
+  const discovery = useDiscovery(surface as 'now', payload, journeySettled);
+  const hiddenGems = useDiscovery('now', { categories: ['hidden_gem'], limit: 6, ...place }, journeySettled && !window && !mood);
+  const freeNearby = useDiscovery('now', { free_only: true, limit: 6, ...place }, journeySettled && !window && !mood);
   const { data: destination } = useDestination(session.destinationSlug);
   const { data: trip } = useTrip(session.tripId);
   const { data: saved } = useSaved();
@@ -242,13 +245,13 @@ export default function Discover() {
 
   const roll = useCallback(async () => {
     try {
-      const result = await surprise.mutateAsync(window ? { window_minutes: window } : {});
+      const result = await surprise.mutateAsync(window ? { window_minutes: window, ...place } : { ...place });
       if (result.data) router.push(`/experience/${result.data.id}`);
       else showAlert('Nothing strong enough', result.message ?? 'Try widening the time you have.');
     } catch {
       showAlert('Could not reach the API', `Tried ${API_URL}.`);
     }
-  }, [router, surprise, window]);
+  }, [router, surprise, window, place]);
 
   if (!session.destinationId && !session.coords) {
     return (
@@ -269,11 +272,7 @@ export default function Discover() {
   }`;
 
   const heroHeadline = stayAhead
-    ? `Your trip starts ${
-        journey?.starts_on && journey.ends_on
-          ? stayRangeLabel(journey.starts_on, journey.ends_on)
-          : 'soon'
-      }.`
+    ? `Your trip starts ${journey?.starts_on ? stayRangeLabel(journey.starts_on, journey.starts_on) : 'soon'}.`
     : context?.window_minutes
       ? `You have ${windowLabel(context.window_minutes)}${context.next_anchor ? ` before ${context.next_anchor.title.toLowerCase()}` : ''}.`
       : window
@@ -471,6 +470,7 @@ export default function Discover() {
           question being answered. */}
       <Gutter>
         <SectionHeader
+          stacked
           title={
             stayAhead && !window && !mood
               ? 'For when you arrive'

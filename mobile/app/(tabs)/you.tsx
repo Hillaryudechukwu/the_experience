@@ -56,7 +56,7 @@ export default function You() {
   const session = useSession();
 
   const { data: profile, isLoading, isError, refetch } = useProfile();
-  const { data: entitlement } = useEntitlement();
+  const { data: entitlement, isLoading: entitlementLoading } = useEntitlement();
   const { data: dna } = useExperienceDna();
   const { data: passport } = usePassport();
   const update = useUpdateProfile();
@@ -113,7 +113,9 @@ export default function You() {
         {profile.is_guest ? (
           <View style={{ marginTop: space.md, gap: space.sm }}>
             <Note tone="info" icon={<Icon name="info" size={16} color={colors.action.onSoft} />}>
-              {entitlement?.can_use
+              {entitlementLoading
+                ? 'Browsing as a guest.'
+                : entitlement?.can_use
                 ? 'Browsing as a guest. Create an account when you want this trip on another device.'
                 : 'Browsing as a guest. A month unlocks saving, planning and booking. Create an account when you want them on another device.'}
             </Note>

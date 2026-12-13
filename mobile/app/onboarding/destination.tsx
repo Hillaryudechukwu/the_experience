@@ -42,6 +42,7 @@ export default function Destination() {
   const [query, setQuery] = useState('');
   const [locating, setLocating] = useState(false);
   const locateRequest = useRef(0);
+  const committing = useRef(false);
   const [locationNote, setLocationNote] = useState<string | null>(null);
   const [worldwide, setWorldwide] = useState(false);
   const session = useSession();
@@ -134,6 +135,9 @@ export default function Destination() {
   };
 
   const cancelLocate = () => {
+    /* Once a fix is in hand the session is being written; let that finish
+       rather than leave a half-saved destination behind. */
+    if (committing.current) return;
     locateRequest.current += 1;
     setLocating(false);
     setLocationNote('Pick a city below instead.');
@@ -142,6 +146,7 @@ export default function Destination() {
   const useMyLocation = async () => {
     const request = ++locateRequest.current;
     const current = () => request === locateRequest.current;
+    committing.current = false;
     setLocating(true);
     setLocationNote(null);
 
@@ -170,6 +175,7 @@ export default function Destination() {
 
       const coords = await getDeviceCoords();
       if (!current()) return;
+      committing.current = true;
       await setCoords(coords, 'precise');
 
       const nearest = covered
@@ -188,15 +194,19 @@ export default function Destination() {
         setLocationNote('Location found. We do not cover a nearby city yet, so choose one below.');
       }
     } catch (error) {
-      if (!current()) return;
-      /* On web the browser prompt only appears inside getDeviceCoords, so Block lands here. */
+      /* On web the browser prompt only appears inside getDeviceCoords, so Block lands here.
+         A refusal is recorded even after Cancel; only the note is skipped. */
       if (isPermissionDeniedError(error)) {
-        await declined();
-      } else {
+        if (current()) await declined();
+        else await setLocationPrecision('off');
+      } else if (current()) {
         setLocationNote('Could not read your location. Choose a city below instead.');
       }
     } finally {
-      if (current()) setLocating(false);
+      if (current()) {
+        committing.current = false;
+        setLocating(false);
+      }
     }
   };
 
