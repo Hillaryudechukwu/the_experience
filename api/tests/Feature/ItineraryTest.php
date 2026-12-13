@@ -11,6 +11,7 @@ use App\Domains\Journeys\Models\Journey;
 use App\Domains\Shared\ValueObjects\Actor;
 use App\Domains\Shared\ValueObjects\TimeWindow;
 use App\Domains\Trips\Models\Itinerary;
+use App\Domains\Trips\Models\ItineraryItem;
 use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
 use Database\Seeders\DatabaseSeeder;
@@ -124,18 +125,37 @@ class ItineraryTest extends TestCase
 
     public function test_a_sunset_place_that_cannot_make_its_hour_is_not_spent_in_the_afternoon(): void
     {
-        $items = $this->planSunsetDay(['opening_hours' => $this->openAllWeek('09:00', '17:00')])->days->flatMap->items;
+        /* Three ordinary places for a three-place day: the third only fits if the reserved slot is given back. */
+        $afternoon = fn (string $slug, string $title, string $category, float $lat) => [
+            'slug' => $slug,
+            'title' => $title,
+            'best_time_of_day' => ['afternoon'],
+            'expected_duration_minutes' => 60,
+            'interest_affinity' => ['culture' => 85],
+            'uniqueness' => 75,
+            'iconic_weight' => 75,
+            'value_signal' => 75,
+            'categories' => [$category],
+            'lat' => $lat,
+            'lng' => 2.3525,
+        ];
 
-        $sunset = $items->firstWhere('title', 'Sunset viewpoint');
-        if ($sunset !== null) {
-            $start = CarbonImmutable::parse($sunset->starts_at)->setTimezone('Europe/Paris');
-            $this->assertGreaterThanOrEqual(18, (int) $start->format('G'), 'Closed by its hour, it must not take an afternoon slot instead.');
+        $items = $this->planSunsetDay(['opening_hours' => $this->openAllWeek('09:00', '17:00')], [
+            $afternoon('covered-market', 'Covered market', 'food_experience', 48.8560),
+            $afternoon('botanic-garden', 'Botanic garden', 'nature', 48.8575),
+        ])->days->flatMap->items;
+
+        $this->assertNull($items->firstWhere('title', 'Sunset viewpoint'), 'Closed by its hour, it must not take an afternoon slot instead.');
+        foreach (['Morning gallery', 'Covered market', 'Botanic garden'] as $title) {
+            $this->assertNotNull($items->firstWhere('title', $title), "{$title} should fill the day, the freed slot included.");
         }
-        $this->assertNotNull($items->firstWhere('title', 'Morning gallery'), 'The rest of the day is still planned.');
     }
 
-    /** @param array<string, mixed> $viewpoint */
-    private function planSunsetDay(array $viewpoint = []): Itinerary
+    /**
+     * @param  array<string, mixed>  $viewpoint
+     * @param  list<array<string, mixed>>  $others
+     */
+    private function planSunsetDay(array $viewpoint = [], array $others = []): Itinerary
     {
         $destination = $this->destination(['timezone' => 'Europe/Paris', 'lat' => 48.8566, 'lng' => 2.3522]);
         $guest = GuestSession::create(['token' => Str::random(40)]);
@@ -175,6 +195,9 @@ class ItineraryTest extends TestCase
             'lat' => 48.8580,
             'lng' => 2.3540,
         ], $viewpoint));
+        foreach ($others as $attributes) {
+            $this->experience($destination, $attributes);
+        }
 
         $trip = Trip::create(array_merge($actor->ownerAttributes(), [
             'journey_id' => $journey->id,
@@ -282,6 +305,61 @@ class ItineraryTest extends TestCase
             'date' => $date->toDateString(),
             'starts_at' => $date->addDays(2)->format('Y-m-d') . 'T10:00:00',
         ], ['X-Guest-Token' => $guest->token])->assertStatus(422);
+    }
+
+    public function test_editing_an_item_reads_a_time_without_offset_as_the_city_s(): void
+    {
+        [$guest, $trip, $date] = $this->tripOnOneDay();
+        $item = $this->addedAtTen($guest, $trip, $date);
+
+        $this->patchJson("/api/itinerary-items/{$item->id}", [
+            'starts_at' => '2027-07-10T18:00:00',
+            'ends_at' => '2027-07-10T19:00:00',
+        ], ['X-Guest-Token' => $guest->token])->assertOk();
+
+        $this->assertSame('18:00', CarbonImmutable::parse($item->fresh()->starts_at)->setTimezone('Europe/London')->format('H:i'));
+
+        $this->patchJson("/api/itinerary-items/{$item->id}", [
+            'starts_at' => '2027-07-11T18:00:00',
+            'ends_at' => '2027-07-11T19:00:00',
+        ], ['X-Guest-Token' => $guest->token])->assertStatus(422);
+    }
+
+    public function test_times_saved_as_city_clock_time_are_moved_to_utc(): void
+    {
+        [$guest, $trip, $date] = $this->tripOnOneDay();
+        $item = $this->addedAtTen($guest, $trip, $date);
+
+        /* As the planner used to save it: 10:00 London clock time, read back as 10:00 UTC. */
+        DB::table('itinerary_items')->where('id', $item->id)->update([
+            'starts_at' => CarbonImmutable::parse('2027-07-10 10:00:00', 'UTC'),
+            'ends_at' => CarbonImmutable::parse('2027-07-10 11:00:00', 'UTC'),
+        ]);
+        $migration = require database_path('migrations/2026_12_13_090000_convert_itinerary_item_times_to_utc.php');
+
+        $migration->up();
+        $this->assertSame('10:00', CarbonImmutable::parse($item->fresh()->starts_at)->setTimezone('Europe/London')->format('H:i'));
+        $this->assertSame('11:00', CarbonImmutable::parse($item->fresh()->ends_at)->setTimezone('Europe/London')->format('H:i'));
+
+        $migration->down();
+        $this->assertSame('10:00', CarbonImmutable::parse($item->fresh()->starts_at)->utc()->format('H:i'));
+    }
+
+    private function addedAtTen(GuestSession $guest, Trip $trip, CarbonImmutable $date): ItineraryItem
+    {
+        $gallery = $this->experience($trip->journey->destination, [
+            'slug' => 'gallery-' . Str::random(4),
+            'title' => 'Gallery',
+            'expected_duration_minutes' => 60,
+        ]);
+
+        $this->postJson("/api/trips/{$trip->id}/items", [
+            'experience_id' => $gallery->id,
+            'date' => $date->toDateString(),
+            'starts_at' => $date->toDateString() . 'T10:00:00',
+        ], ['X-Guest-Token' => $guest->token])->assertCreated();
+
+        return $trip->fresh()->currentItinerary()->days->flatMap->items->first();
     }
 
     /** @return array{0: GuestSession, 1: Trip, 2: CarbonImmutable} */

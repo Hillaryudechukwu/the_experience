@@ -166,7 +166,7 @@ class ItineraryItemController extends ApiController
 
     public function update(Request $request, string $item): JsonResponse
     {
-        $model = ItineraryItem::with('day.itinerary.trip.journey.anchors')->findOrFail($item);
+        $model = ItineraryItem::with('day.itinerary.trip.journey.anchors', 'day.itinerary.trip.journey.destination')->findOrFail($item);
         $this->assertOwned($request, $model->day->itinerary);
 
         $data = $request->validate([
@@ -181,8 +181,13 @@ class ItineraryItemController extends ApiController
             ], 422);
         }
 
-        $starts = isset($data['starts_at']) ? CarbonImmutable::parse($data['starts_at']) : CarbonImmutable::parse($model->starts_at);
-        $ends = isset($data['ends_at']) ? CarbonImmutable::parse($data['ends_at']) : CarbonImmutable::parse($model->ends_at);
+        /* As when adding: a time with no offset is the city's, and stays on the item's day. */
+        $itinerary = $model->day->itinerary;
+        $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
+        $starts = isset($data['starts_at'])
+            ? $this->localStart($itinerary, $data['starts_at'], $model->day->date->toDateString())
+            : CarbonImmutable::parse($model->starts_at);
+        $ends = isset($data['ends_at']) ? CarbonImmutable::parse($data['ends_at'], $timezone) : CarbonImmutable::parse($model->ends_at);
 
         $this->assertNoAnchorClash($model->day->itinerary, new TimeWindow($starts, $ends));
 
@@ -304,8 +309,9 @@ class ItineraryItemController extends ApiController
         $existing = ItineraryItem::query()
             ->whereIn('itinerary_day_id', $itinerary->days()->select('id'))
             ->where('kind', '!=', 'anchor')
-            ->where('starts_at', '<', end($windows)->end)
-            ->where('ends_at', '>', $windows[0]->start)
+            /* Rows are saved in UTC; a bound local time would be compared as its clock time. */
+            ->where('starts_at', '<', end($windows)->end->utc())
+            ->where('ends_at', '>', $windows[0]->start->utc())
             ->orderBy('starts_at')
             ->get();
 
