@@ -61,24 +61,27 @@ class JourneyPurposeFit implements ScoreComponent
         }
 
         /* Journey Mission soft goals (spec s3.3) — influential, never overriding.
-           One named reason, not the same sentence once per goal. Sunset wins
-           when it matches, because "a view" would hide the thing they wrote. */
+           One reason, not the same sentence once per goal: the strongest
+           match, in the traveller's words where we have them. Sunset is only
+           claimed for a place that is actually good at golden hour, and then
+           wins, because "a view" would hide the thing they wrote. */
         $named = [];
         foreach ($context->missionGoalWeights as $goal => $weight) {
             $match = $this->goalMatch($goal, $candidate);
             if ($match !== null) {
                 $value += $match * $weight * 0.25;
-                if ($match > 0.6 && $weight > 0.5 && isset(self::GOAL_REASONS[$goal])) {
+                if ($match > 0.6 && $weight > 0.5) {
                     $named[$goal] = $match * $weight;
                 }
             }
         }
+        if (isset($named['golden_hour']) && ! in_array('golden_hour', (array) $experience->best_time_of_day, true)) {
+            unset($named['golden_hour']);
+        }
         if ($named !== []) {
-            if (! isset($named['golden_hour'])) {
-                arsort($named);
-            }
+            arsort($named);
             $goal = isset($named['golden_hour']) ? 'golden_hour' : (string) array_key_first($named);
-            $reasons[] = Reason::plus(self::GOAL_REASONS[$goal]);
+            $reasons[] = Reason::plus(self::GOAL_REASONS[$goal] ?? 'Serves what you said you wanted from this trip');
         }
 
         /* First-time visitor mode (spec s5.2). */

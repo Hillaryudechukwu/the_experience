@@ -60,7 +60,7 @@ export default function Guide() {
   const session = useSession();
   const { data: journey } = useJourney(session.journeyId);
   const prompts = QUICK_ACTIONS.filter(
-    (prompt) => prompt !== 'Find something for the kids' || (journey?.children ?? 0) > 0,
+    (prompt) => prompt !== 'Find something for the kids' || !journey || journey.children > 0,
   );
 
   const send = async (text: string) => {

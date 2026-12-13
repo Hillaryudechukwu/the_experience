@@ -15,6 +15,14 @@ use Illuminate\Support\Str;
  */
 class IntentParser
 {
+    /** Moods that do not read as "something <mood>". */
+    private const MOOD_ECHO = [
+        'hungry' => 'somewhere to eat',
+        'curious' => 'something to explore',
+        'inspired' => 'something inspiring',
+        'energetic' => 'something active',
+    ];
+
     public function parse(string $message, CarbonImmutable $now): array
     {
         $text = mb_strtolower(trim($message));
@@ -139,7 +147,7 @@ class IntentParser
         }
 
         if ($intent['mood'] !== null) {
-            $intent['echo'][] = 'something '.$intent['mood'];
+            $intent['echo'][] = self::MOOD_ECHO[$intent['mood']] ?? 'something '.$intent['mood'];
         }
 
         /* "Tonight" is the evening they named, not whatever hour the question
@@ -147,7 +155,7 @@ class IntentParser
            as one place worth their time right now. */
         if ($this->mentions($text, ['tonight', 'this evening', 'later tonight'])) {
             $intent['echo'][] = 'tonight';
-            $intent['filters']['best_time'] = $intent['filters']['best_time'] ?? 'evening';
+            $intent['when'] = 'tonight';
         }
 
         if ($this->mentions($text, ['walking distance', 'near me', 'nearby', 'close to me', 'around here'])) {
@@ -171,7 +179,7 @@ class IntentParser
            words appear in the title, and match nothing. */
         $structured = array_diff_key($intent['filters'], array_flip(['radius_metres']));
 
-        if ($structured === [] && $intent['window_minutes'] === null && $intent['mood'] === null) {
+        if ($structured === [] && $intent['window_minutes'] === null && $intent['mood'] === null && ! isset($intent['when'])) {
             $intent['filters']['query'] = $this->freeText($text);
         }
 

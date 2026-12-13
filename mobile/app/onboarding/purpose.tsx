@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
@@ -25,6 +25,20 @@ export default function Purpose() {
   const [showAll, setShowAll] = useState(false);
 
   const COUPLE_REASONS = new Set(['romantic', 'honeymoon', 'anniversary']);
+  /* Only undo a bump we made ourselves, never a count they chose. */
+  const bumpedAdults = useRef(false);
+
+  const pick = (reason: string) => {
+    if (COUPLE_REASONS.has(reason)) {
+      const bump = draft.adults < 2;
+      if (bump) bumpedAdults.current = true;
+      draft.set({ reason, ...(bump ? { adults: 2 } : {}) });
+    } else {
+      const undo = bumpedAdults.current && draft.adults === 2;
+      bumpedAdults.current = false;
+      draft.set({ reason, ...(undo ? { adults: 1 } : {}) });
+    }
+  };
 
   const options = showAll ? [...JOURNEY_REASONS, ...MORE_REASONS] : JOURNEY_REASONS;
 
@@ -51,10 +65,7 @@ export default function Purpose() {
                 key={reason.key}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
-                onPress={() => draft.set({
-                  reason: reason.key,
-                  ...(COUPLE_REASONS.has(reason.key) && draft.adults < 2 ? { adults: 2 } : {}),
-                })}
+                onPress={() => pick(reason.key)}
                 style={({ pressed }) => ({
                   width: '48%',
                   flexGrow: 1,

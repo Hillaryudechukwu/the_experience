@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
@@ -43,18 +43,6 @@ export default function TravelStyle() {
   const createJourney = useCreateJourney();
 
   const busy = updateProfile.isPending || createJourney.isPending;
-
-  /* Romantic getaway says two people. The counter used to stay at 1 unless
-     they noticed and raised it. */
-  useEffect(() => {
-    if (
-      draft.reason
-      && ['romantic', 'honeymoon', 'anniversary'].includes(draft.reason)
-      && draft.adults < 2
-    ) {
-      draft.set({ adults: 2 });
-    }
-  }, [draft.reason]);
 
   const finish = async () => {
     setError(null);

@@ -59,6 +59,11 @@ final readonly class OpeningHours
             return null;
         }
 
+        /* 23:59 stands for midnight here, so the last minute is open too. */
+        if ($this->isAlwaysOpenOn($at)) {
+            return true;
+        }
+
         foreach ([$at->subDay(), $at] as $date) {
             foreach ($this->windowsOn($date->startOfDay()) as $window) {
                 if ($at >= $window->start && $at < $window->end) {
@@ -94,9 +99,16 @@ final readonly class OpeningHours
         return true;
     }
 
+    /** Around the clock on this date, unless a dated exception says otherwise. */
+    public function isAlwaysOpenOn(CarbonImmutable $at): bool
+    {
+        return $this->isAlwaysOpen()
+            && ! array_key_exists($at->toDateString(), (array) ($this->schedule['exceptions'] ?? []));
+    }
+
     public function closesAt(CarbonImmutable $at): ?CarbonImmutable
     {
-        if ($this->isAlwaysOpen()) {
+        if ($this->isAlwaysOpenOn($at)) {
             return null;
         }
 
