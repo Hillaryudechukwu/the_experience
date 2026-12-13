@@ -192,7 +192,8 @@ class DateNightReminderTest extends TestCase
 
         $this->save('2026-11-07', ['opener' => ['19:00', '20:00'], 'dinner' => ['20:15', '22:00']])
             ->assertStatus(422)
-            ->assertJsonValidationErrors('stops.1.experience_id');
+            ->assertJsonValidationErrors('stops.1.experience_id')
+            ->assertJsonPath('message', "Maitama Farmers Market isn't a dinner spot. Pull to refresh for a new plan.");
 
         $this->assertSame(0, ItineraryItem::query()->count());
         $this->assertSame(0, NotificationOutbox::query()->count());

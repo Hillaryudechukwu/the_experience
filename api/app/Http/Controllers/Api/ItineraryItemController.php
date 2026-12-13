@@ -204,18 +204,19 @@ class ItineraryItemController extends ApiController
      */
     private function assertStopsFitTheirRoles(array $stops): void
     {
-        $kinds = Experience::query()
+        $experiences = Experience::query()
             ->with('place:id,kind')
             ->whereIn('id', array_column($stops, 'experience_id'))
-            ->get(['id', 'place_id'])
-            ->mapWithKeys(fn (Experience $experience) => [strtolower($experience->id) => $experience->place?->kind]);
+            ->get(['id', 'place_id', 'title'])
+            ->keyBy(fn (Experience $experience) => strtolower($experience->id));
 
         $errors = [];
         foreach ($stops as $i => $stop) {
             $excluded = config("experience.date_night.stops.{$stop['role']}.exclude_kinds", []);
             /* The uuid rule takes either case, the column matches either, and the key is lowercase. */
-            if (in_array($kinds[strtolower($stop['experience_id'])] ?? null, $excluded, true)) {
-                $errors["stops.{$i}.experience_id"] = "That place cannot be the {$stop['role']} of a date night.";
+            $experience = $experiences[strtolower($stop['experience_id'])] ?? null;
+            if (in_array($experience?->place?->kind, $excluded, true)) {
+                $errors["stops.{$i}.experience_id"] = "{$experience->title} isn't a {$stop['role']} spot. Pull to refresh for a new plan.";
             }
         }
 

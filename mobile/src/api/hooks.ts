@@ -456,6 +456,10 @@ export function useSaveDateNight(tripId: string | null, itineraryId: string | nu
   return useMutation({
     mutationFn: (body: DateNightSave) =>
       wrapped(http.post<{ data: DateNightSaved }>(`/itineraries/${itineraryId}/date-night`, body)),
+    /* A refused stop means the plan on screen is stale: fetch a fresh one rather than fail on every retry. */
+    onError: (cause) => {
+      if (cause instanceof ApiError && cause.status === 422) void client.invalidateQueries({ queryKey: ['date-night'] });
+    },
     onSettled: () => client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') }),
   });
 }
