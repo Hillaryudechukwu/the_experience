@@ -13,6 +13,7 @@ use App\Domains\ExternalSources\Contracts\RoutingProvider;
 use App\Domains\Journeys\Models\Journey;
 use App\Domains\Journeys\Models\JourneyAnchor;
 use App\Domains\Recommendations\DTO\ExperienceCandidate;
+use App\Domains\Itineraries\Support\ItineraryTimesToUtc;
 use App\Domains\Recommendations\DTO\ScoringContext;
 use App\Domains\Recommendations\Scoring\ExperienceScorer;
 use App\Domains\Shared\ValueObjects\Actor;
@@ -529,7 +530,10 @@ class ItineraryPlanner
                 'generated_at' => CarbonImmutable::now(),
                 'engine_version' => config('experience.itinerary.engine_version'),
                 'objective_value' => array_sum(array_map(fn (DayPlan $p) => $p->objective, $plans)),
-                'diagnostics' => ['days' => array_map(fn (DayPlan $p) => $p->diagnostics, $plans)],
+                'diagnostics' => [
+                    'days' => array_map(fn (DayPlan $p) => $p->diagnostics, $plans),
+                    ItineraryTimesToUtc::MARKER => true,
+                ],
                 'is_current' => $makeCurrent,
             ]);
 

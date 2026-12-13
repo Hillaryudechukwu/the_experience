@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Domains\Analytics\Actions\RecordBehaviouralEvent;
 use App\Domains\Experiences\Models\Experience;
+use App\Domains\Itineraries\Support\ItineraryTimesToUtc;
 use App\Domains\Journeys\Models\JourneyAnchor;
 use App\Domains\Notifications\Services\NotificationEnqueuer;
 use App\Domains\Shared\ValueObjects\TimeWindow;
@@ -82,7 +83,7 @@ class ItineraryItemController extends ApiController
                 'generated_at' => CarbonImmutable::now(),
                 'engine_version' => config('experience.itinerary.engine_version'),
                 'objective_value' => 0,
-                'diagnostics' => ['source' => 'added'],
+                'diagnostics' => ['source' => 'added', ItineraryTimesToUtc::MARKER => true],
                 'is_current' => true,
             ]);
             $itinerary->setRelation('trip', $model);
