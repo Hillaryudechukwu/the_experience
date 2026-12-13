@@ -16,6 +16,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class ItineraryItemController extends ApiController
 {
@@ -66,6 +67,7 @@ class ItineraryItemController extends ApiController
 
         $model = Itinerary::with('trip.journey.anchors', 'trip.journey.destination', 'days')->findOrFail($itinerary);
         $this->assertOwned($request, $model);
+        $this->assertStopsFitTheirRoles($data['stops']);
 
         /* In the order they happen, whatever order they were sent in: the
            reminder and the trip both read the first stop as the start. */
@@ -200,6 +202,34 @@ class ItineraryItemController extends ApiController
      *
      * @param  list<TimeWindow>  $windows  in order
      */
+    /**
+     * The planner never puts an excluded kind of place in a slot, but a plan
+     * made before a rule changed, or any client, can still send one: a market
+     * saved as dinner. The same config decides both.
+     *
+     * @param  list<array{role: string, experience_id: string}>  $stops
+     */
+    private function assertStopsFitTheirRoles(array $stops): void
+    {
+        $kinds = Experience::query()
+            ->with('place:id,kind')
+            ->whereIn('id', array_column($stops, 'experience_id'))
+            ->get(['id', 'place_id'])
+            ->mapWithKeys(fn (Experience $experience) => [$experience->id => $experience->place?->kind]);
+
+        $errors = [];
+        foreach ($stops as $i => $stop) {
+            $excluded = config("experience.date_night.stops.{$stop['role']}.exclude_kinds", []);
+            if (in_array($kinds[$stop['experience_id']] ?? null, $excluded, true)) {
+                $errors["stops.{$i}.experience_id"] = "That place cannot be the {$stop['role']} of a date night.";
+            }
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
+
     private function assertEveningFits(Itinerary $itinerary, array $windows, string $timezone): void
     {
         foreach ($windows as $i => $window) {

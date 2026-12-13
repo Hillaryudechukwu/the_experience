@@ -16,6 +16,7 @@ use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
 use Tests\Support\BuildsTravelScenarios;
 use Tests\TestCase;
 
@@ -181,6 +182,35 @@ class DateNightReminderTest extends TestCase
         $this->assertSame(0, ItineraryItem::query()->count());
     }
 
+    public function test_a_market_saved_as_dinner_is_refused_and_nothing_is_kept(): void
+    {
+        $this->places['dinner'] = $this->experience($this->destination, [
+            'slug' => 'farmers-market',
+            'title' => 'Maitama Farmers Market',
+            'kind' => 'market',
+        ]);
+
+        $this->save('2026-11-07', ['opener' => ['19:00', '20:00'], 'dinner' => ['20:15', '22:00']])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('stops.1.experience_id');
+
+        $this->assertSame(0, ItineraryItem::query()->count());
+        $this->assertSame(0, NotificationOutbox::query()->count());
+    }
+
+    public function test_a_market_can_still_be_saved_as_the_first_stop(): void
+    {
+        $this->places['opener'] = $this->experience($this->destination, [
+            'slug' => 'farmers-market',
+            'title' => 'Maitama Farmers Market',
+            'kind' => 'market',
+        ]);
+
+        $this->save('2026-11-07', ['opener' => ['19:00', '20:00'], 'dinner' => ['20:15', '22:00']])->assertCreated();
+
+        $this->assertSame(2, ItineraryItem::query()->count());
+    }
+
     public function test_someone_elses_itinerary_is_not_found(): void
     {
         $stranger = GuestSession::create(['token' => Str::random(40)]);
@@ -193,7 +223,7 @@ class DateNightReminderTest extends TestCase
      * @param  array<string, array{0: string, 1: string}>  $stops  role => [start, end], London time
      * @param  array<string, string>|null  $headers
      */
-    private function save(string $date, array $stops, ?array $headers = null): \Illuminate\Testing\TestResponse
+    private function save(string $date, array $stops, ?array $headers = null): TestResponse
     {
         $body = ['date' => $date, 'stops' => []];
         foreach ($stops as $role => [$starts, $ends]) {
