@@ -186,7 +186,7 @@ class ItineraryItemController extends ApiController
 
         $this->assertNoAnchorClash($model->day->itinerary, new TimeWindow($starts, $ends));
 
-        $model->update(array_merge($data, ['starts_at' => $starts, 'ends_at' => $ends]));
+        $model->update(array_merge($data, ['starts_at' => $starts->utc(), 'ends_at' => $ends->utc()]));
 
         return response()->json(['data' => $this->present($model->fresh())]);
     }

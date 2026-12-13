@@ -118,6 +118,8 @@ class ItineraryTest extends TestCase
         $start = CarbonImmutable::parse($sunset->starts_at)->setTimezone('Europe/Paris');
         $this->assertSame('2027-10-10', $start->toDateString(), 'The sunset place is on the day being planned.');
         $this->assertGreaterThanOrEqual(18, (int) $start->format('G'), 'A sunset place starts in the evening, not the morning.');
+        /* Held from 18:27 local; read back two hours late if saved as Paris clock time in a UTC column. */
+        $this->assertLessThan(20, (int) $start->format('G'), 'Saved at the local time it was planned for.');
     }
 
     public function test_a_sunset_place_that_cannot_make_its_hour_is_not_spent_in_the_afternoon(): void

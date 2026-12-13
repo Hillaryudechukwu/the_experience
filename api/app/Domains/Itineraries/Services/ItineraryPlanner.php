@@ -540,13 +540,15 @@ class ItineraryPlanner
                 ]);
 
                 foreach ($plan->items as $sort => $item) {
+                    /* Times are planned in the city's own zone, but the column
+                       is saved without an offset and read back as UTC. */
                     $day->items()->create([
                         'kind' => $item['kind'],
                         'experience_id' => $item['experience_id'],
                         'journey_anchor_id' => $item['journey_anchor_id'],
                         'title' => $item['title'],
-                        'starts_at' => $item['starts_at'],
-                        'ends_at' => $item['ends_at'],
+                        'starts_at' => CarbonImmutable::instance($item['starts_at'])->utc(),
+                        'ends_at' => CarbonImmutable::instance($item['ends_at'])->utc(),
                         'travel_minutes_from_previous' => $item['travel_minutes_from_previous'],
                         'travel_mode' => $item['travel_mode'],
                         'locked' => $item['locked'],
