@@ -7,71 +7,84 @@ namespace App\Domains\Itineraries\Support;
 use App\Domains\Notifications\Models\NotificationOutbox;
 use App\Domains\Notifications\Services\NotificationEnqueuer;
 use App\Domains\Trips\Models\Itinerary;
+use App\Domains\Trips\Models\ItineraryItem;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Itinerary items used to be saved with the city's clock time in a column
- * that keeps no offset, so they read back as UTC, shifted by the city's
- * offset. Itineraries saved since the fix carry a marker; this converts
- * every itinerary without one and then marks it, so running it again (after
- * a deploy, to catch plans the old code saved meanwhile) changes nothing twice.
+ * Finishes the move of itinerary times to UTC once the new release is live.
+ * The migration converted the rows that existed when it ran; this converts
+ * any the old release saved during the switchover (they are not marked as
+ * UTC), and corrects queued date-night reminders worked out from shifted
+ * times. Each item is marked once converted, so running it again changes
+ * nothing that is already right.
  *
- * Left alone: items copied from a fixed commitment (saved from UTC values all
- * along) and places added by hand (a time sent without an offset was read as
- * UTC, which was the intended instant).
+ * Left alone, as in the migration: items copied from a fixed commitment and
+ * places added by hand.
  */
 final class ItineraryTimesToUtc
 {
-    public const MARKER = 'times_in_utc';
-
     public function __construct(private readonly NotificationEnqueuer $notifications) {}
 
-    /** @return int itineraries converted */
-    public function run(): int
+    /** @return array{items: int, reminders: int} */
+    public function run(): array
+    {
+        return ['items' => $this->convertItems(), 'reminders' => $this->correctReminders()];
+    }
+
+    private function convertItems(): int
     {
         $converted = 0;
 
-        Itinerary::query()
-            ->whereNull('diagnostics->'.self::MARKER)
-            ->with('trip.journey.destination')
-            ->chunkById(200, function ($itineraries) use (&$converted) {
-                foreach ($itineraries as $itinerary) {
-                    $this->convert($itinerary);
-                    $converted++;
+        DB::table('itinerary_items as i')
+            ->leftJoin('itinerary_days as d', 'd.id', '=', 'i.itinerary_day_id')
+            ->leftJoin('itineraries as it', 'it.id', '=', 'd.itinerary_id')
+            ->leftJoin('trips as t', 't.id', '=', 'it.trip_id')
+            ->leftJoin('journeys as j', 'j.id', '=', 't.journey_id')
+            ->leftJoin('destinations as ds', 'ds.id', '=', 'j.destination_id')
+            ->where('i.times_in_utc', false)
+            ->select('i.id', 'i.starts_at', 'i.ends_at', 'i.journey_anchor_id', 'i.reason', 'ds.timezone')
+            ->chunkById(500, function ($rows) use (&$converted) {
+                foreach ($rows as $row) {
+                    $changes = ['times_in_utc' => true];
+
+                    if ($row->journey_anchor_id === null && $row->reason !== 'You added this') {
+                        $timezone = $row->timezone ?: 'UTC';
+                        $changes['starts_at'] = $this->fromClockTime((string) $row->starts_at, $timezone);
+                        $changes['ends_at'] = $this->fromClockTime((string) $row->ends_at, $timezone);
+                        $converted++;
+                    }
+
+                    DB::table('itinerary_items')->where('id', $row->id)->update($changes);
                 }
-            });
+            }, 'i.id', 'id');
 
         return $converted;
     }
 
-    private function convert(Itinerary $itinerary): void
+    /** A queued reminder is stale when the evening it quotes no longer starts when its stops do. */
+    private function correctReminders(): int
     {
-        $timezone = $itinerary->trip?->journey?->destination?->timezone ?: 'UTC';
+        $corrected = 0;
 
-        DB::transaction(function () use ($itinerary, $timezone) {
-            $items = DB::table('itinerary_items')
-                ->whereIn('itinerary_day_id', $itinerary->days()->select('id'))
-                ->whereNull('journey_anchor_id')
-                ->where(fn ($q) => $q->whereNull('reason')->orWhere('reason', '!=', 'You added this'))
-                ->get(['id', 'starts_at', 'ends_at']);
+        NotificationOutbox::query()
+            ->where('kind', 'date_night_reminder')
+            ->where('status', 'scheduled')
+            ->each(function (NotificationOutbox $row) use (&$corrected) {
+                $first = ItineraryItem::query()->whereIn('id', $row->payload['item_ids'] ?? [])->orderBy('starts_at')->first();
+                $quoted = $row->payload['starts_at'] ?? null;
+                if ($first === null || ($quoted !== null && CarbonImmutable::parse($quoted)->equalTo($first->starts_at))) {
+                    return;
+                }
 
-            foreach ($items as $item) {
-                DB::table('itinerary_items')->where('id', $item->id)->update([
-                    'starts_at' => $this->fromClockTime((string) $item->starts_at, $timezone),
-                    'ends_at' => $this->fromClockTime((string) $item->ends_at, $timezone),
-                ]);
-            }
+                $itinerary = Itinerary::with('trip.journey.destination')->find($row->payload['itinerary_id'] ?? null);
+                $timezone = $itinerary?->trip?->journey?->destination?->timezone ?: 'UTC';
 
-            $itinerary->update(['diagnostics' => array_merge($itinerary->diagnostics ?? [], [self::MARKER => true])]);
+                $this->notifications->rescheduleDateNightReminder($row, $timezone);
+                $corrected++;
+            });
 
-            NotificationOutbox::query()
-                ->where('kind', 'date_night_reminder')
-                ->where('status', 'scheduled')
-                ->where('payload->itinerary_id', $itinerary->id)
-                ->get()
-                ->each(fn (NotificationOutbox $row) => $this->notifications->rescheduleDateNightReminder($row, $timezone));
-        });
+        return $corrected;
     }
 
     /** The stored clock time, read as the city's time, as a UTC instant. */

@@ -7,7 +7,11 @@ namespace App\Console\Commands;
 use App\Domains\Itineraries\Support\ItineraryTimesToUtc;
 use Illuminate\Console\Command;
 
-/** Safe to run again: only itineraries not yet in UTC are touched. Run once after the deploy that added it. */
+/**
+ * Run once the release that added it is live: converts rows the old release
+ * saved during the switchover and corrects queued date-night reminders.
+ * Safe to run again; anything already right is left alone.
+ */
 class ConvertItineraryTimesToUtc extends Command
 {
     protected $signature = 'itineraries:times-to-utc';
@@ -16,7 +20,8 @@ class ConvertItineraryTimesToUtc extends Command
 
     public function handle(ItineraryTimesToUtc $conversion): int
     {
-        $this->info(sprintf('%d itineraries converted.', $conversion->run()));
+        $result = $conversion->run();
+        $this->info(sprintf('%d items converted, %d reminders corrected.', $result['items'], $result['reminders']));
 
         return self::SUCCESS;
     }

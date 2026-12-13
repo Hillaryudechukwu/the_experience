@@ -206,12 +206,13 @@ class NotificationEnqueuer
     /**
      * Work a queued reminder out again from its stops as they are saved now,
      * after their times were corrected. Stop roles are not stored, so the
-     * text names only the first stop. One whose time has passed is cancelled.
+     * text names only the first stop. If the usual moment has passed but the
+     * evening has not begun, it goes now; once the evening has begun, it is cancelled.
      */
     public function rescheduleDateNightReminder(NotificationOutbox $row, string $timezone): void
     {
         $stops = ItineraryItem::query()->whereIn('id', $row->payload['item_ids'] ?? [])->get()->all();
-        $reminder = $this->dateNightReminder($stops, $timezone);
+        $reminder = $this->dateNightReminder($stops, $timezone, sendLate: true);
 
         if ($reminder === null) {
             $row->update(['status' => 'cancelled']);
@@ -233,7 +234,7 @@ class NotificationEnqueuer
      * @param  array<array-key, ItineraryItem>  $stops  keyed by role where known
      * @return array{first: ItineraryItem, starts_at: CarbonImmutable, remind_at: CarbonImmutable, body: string}|null
      */
-    private function dateNightReminder(array $stops, string $timezone): ?array
+    private function dateNightReminder(array $stops, string $timezone, bool $sendLate = false): ?array
     {
         /* The earliest stop, not the first one handed over. */
         $first = collect($stops)->sortBy(fn (ItineraryItem $item) => $item->starts_at->getTimestamp())->first();
@@ -247,7 +248,10 @@ class NotificationEnqueuer
         $remindAt = $afternoon->lessThan($twoHoursBefore) ? $afternoon : $twoHoursBefore;
 
         if (! $remindAt->greaterThan(CarbonImmutable::now())) {
-            return null;
+            if (! $sendLate || ! $startsAt->greaterThan(CarbonImmutable::now())) {
+                return null;
+            }
+            $remindAt = CarbonImmutable::now($timezone);
         }
 
         $dinner = $stops['dinner'] ?? null;

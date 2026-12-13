@@ -333,9 +333,9 @@ class ItineraryTest extends TestCase
         $planned = $this->addedAtTen($guest, $trip, $date);
         $itinerary = $trip->fresh()->currentItinerary();
 
-        /* As the old code left it: no marker, and 10:00 London clock time read back as 10:00 UTC. */
-        $itinerary->update(['diagnostics' => ['source' => 'planned']]);
+        /* As the old code left it: not marked, and 10:00 London clock time read back as 10:00 UTC. */
         DB::table('itinerary_items')->where('id', $planned->id)->update([
+            'times_in_utc' => false,
             'reason' => 'Your date night',
             'starts_at' => CarbonImmutable::parse('2027-07-10 10:00:00', 'UTC'),
             'ends_at' => CarbonImmutable::parse('2027-07-10 11:00:00', 'UTC'),
@@ -348,31 +348,49 @@ class ItineraryTest extends TestCase
             'starts_at' => CarbonImmutable::parse('2027-07-10 13:00:00', 'UTC'),
             'ends_at' => CarbonImmutable::parse('2027-07-10 14:00:00', 'UTC'),
             'sort' => 1,
+            'times_in_utc' => false,
         ]);
         $reminder = NotificationOutbox::query()->create(array_merge((new Actor(guestSessionId: $guest->id))->ownerAttributes(), [
             'kind' => 'date_night_reminder',
             'idempotency_key' => 'date_night_reminder:'.$planned->id,
             'title' => 'Date night tonight',
             'body' => 'Your evening starts at 11:00 with Gallery.',
-            'payload' => ['itinerary_id' => $itinerary->id, 'item_ids' => [$planned->id]],
+            'payload' => ['itinerary_id' => $itinerary->id, 'item_ids' => [$planned->id], 'starts_at' => '2027-07-10T11:00:00+01:00'],
             'scheduled_for' => CarbonImmutable::parse('2027-07-10 09:00:00', 'UTC'),
             'status' => 'scheduled',
         ]));
 
-        $this->assertSame(1, app(ItineraryTimesToUtc::class)->run());
+        $this->assertSame(['items' => 1, 'reminders' => 1], app(ItineraryTimesToUtc::class)->run());
 
         $local = fn ($value) => CarbonImmutable::parse($value)->setTimezone('Europe/London')->format('H:i');
         $this->assertSame('10:00', $local($planned->fresh()->starts_at));
         $this->assertSame('11:00', $local($planned->fresh()->ends_at));
         $this->assertSame('13:00', CarbonImmutable::parse($handAdded->fresh()->starts_at)->utc()->format('H:i'));
-        $this->assertTrue($itinerary->fresh()->diagnostics[ItineraryTimesToUtc::MARKER]);
+        $this->assertTrue($planned->fresh()->times_in_utc);
+        $this->assertTrue($handAdded->fresh()->times_in_utc, 'Marked, though not moved.');
 
         /* Reminder worked out again from the corrected time: two hours before 10:00. */
         $this->assertSame('08:00', $local($reminder->fresh()->scheduled_for));
         $this->assertSame('Your evening starts at 10:00 with Gallery.', $reminder->fresh()->body);
 
-        $this->assertSame(0, app(ItineraryTimesToUtc::class)->run(), 'A second run converts nothing.');
+        $this->assertSame(['items' => 0, 'reminders' => 0], app(ItineraryTimesToUtc::class)->run(), 'A second run changes nothing.');
         $this->assertSame('10:00', $local($planned->fresh()->starts_at));
+    }
+
+    /* Everything saved now is UTC already, so the catch-up command must leave it alone. */
+    public function test_new_plans_are_marked_as_utc_and_left_alone_by_the_conversion(): void
+    {
+        $items = $this->planSunsetDay()->days->flatMap->items;
+        [$guest, $trip, $date] = $this->tripOnOneDay();
+        $added = $this->addedAtTen($guest, $trip, $date);
+        $before = $items->mapWithKeys(fn ($item) => [$item->id => (string) $item->fresh()->starts_at]);
+
+        $this->assertNotEmpty($items);
+        $items->each(fn ($item) => $this->assertTrue($item->fresh()->times_in_utc, "{$item->title} should be marked."));
+        $this->assertTrue($added->fresh()->times_in_utc);
+
+        $this->assertSame(['items' => 0, 'reminders' => 0], app(ItineraryTimesToUtc::class)->run());
+        $items->each(fn ($item) => $this->assertSame($before[$item->id], (string) $item->fresh()->starts_at));
     }
 
     private function addedAtTen(GuestSession $guest, Trip $trip, CarbonImmutable $date): ItineraryItem
