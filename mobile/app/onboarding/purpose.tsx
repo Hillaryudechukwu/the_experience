@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
@@ -25,18 +25,14 @@ export default function Purpose() {
   const [showAll, setShowAll] = useState(false);
 
   const COUPLE_REASONS = new Set(['romantic', 'honeymoon', 'anniversary']);
-  /* Only undo a bump we made ourselves, never a count they chose. */
-  const bumpedAdults = useRef(false);
-
+  /* Only undo a bump we made ourselves, never a count they chose. The flag
+     lives in the draft so it survives leaving and coming back. */
   const pick = (reason: string) => {
     if (COUPLE_REASONS.has(reason)) {
-      const bump = draft.adults < 2;
-      if (bump) bumpedAdults.current = true;
-      draft.set({ reason, ...(bump ? { adults: 2 } : {}) });
+      draft.set(draft.adults < 2 ? { reason, adults: 2, adultsBumped: true } : { reason });
     } else {
-      const undo = bumpedAdults.current && draft.adults === 2;
-      bumpedAdults.current = false;
-      draft.set({ reason, ...(undo ? { adults: 1 } : {}) });
+      const undo = draft.adultsBumped && draft.adults === 2;
+      draft.set({ reason, adultsBumped: false, ...(undo ? { adults: 1 } : {}) });
     }
   };
 

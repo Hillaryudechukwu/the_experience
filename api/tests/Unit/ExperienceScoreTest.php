@@ -123,7 +123,38 @@ class ExperienceScoreTest extends TestCase
 
         $asked = array_values(array_filter($positive, fn (string $line) => str_contains($line, 'You asked')));
 
-        $this->assertNotContains('You asked for sunset', $asked);
+        /* Without a golden-hour fit, the strongest other goal speaks: the view. */
+        $this->assertSame(['You asked for a view'], $asked);
+    }
+
+    public function test_a_goal_without_its_own_words_keeps_the_general_reason(): void
+    {
+        $destination = $this->destination();
+        $guest = \App\Domains\Identity\Models\GuestSession::create(['token' => \Illuminate\Support\Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+
+        $this->journey($destination, $actor, [
+            'adults' => 2,
+            'children' => 2,
+            'mission_text' => 'Something the kids will love',
+        ]);
+        $this->experience($destination, [
+            'slug' => 'aquarium',
+            'title' => 'Aquarium',
+            'child_friendly_score' => 95,
+            'lat' => 51.5090,
+            'lng' => -0.1285,
+        ]);
+
+        $context = app(ContextEngine::class)->build($actor, [
+            'destination_id' => $destination->id,
+            'lat' => 51.5074,
+            'lng' => -0.1278,
+        ]);
+        $candidate = app(CandidateBuilder::class)->build($context, ['destination_id' => $destination->id])[0];
+        $positive = app(ExperienceScorer::class)->score($candidate, $context)->explanation()['positive'];
+
+        $this->assertContains('Serves what you said you wanted from this trip', $positive);
     }
 
     public function test_tonight_asked_in_the_morning_is_scored_for_the_evening(): void

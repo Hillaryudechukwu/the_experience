@@ -167,7 +167,7 @@ export default function TravelStyle() {
 
         <SectionHeader title="Who is travelling?" />
         <Row gap={space.xl}>
-          <Counter label="Adults" value={draft.adults} min={1} onChange={(adults) => draft.set({ adults })} />
+          <Counter label="Adults" value={draft.adults} min={1} onChange={(adults) => draft.set({ adults, adultsBumped: false })} />
           <Counter label="Children" value={draft.children} min={0} onChange={(children) => draft.set({ children })} />
         </Row>
       </Gutter>

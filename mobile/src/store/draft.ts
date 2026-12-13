@@ -15,6 +15,8 @@ type Draft = {
   mission: string;
   interests: string[];
   adults: number;
+  /* True while adults is 2 only because a couple reason raised it. */
+  adultsBumped: boolean;
   children: number;
   startsOn: string | null;
   endsOn: string | null;
@@ -31,6 +33,7 @@ const initial = {
   mission: '',
   interests: [] as string[],
   adults: 1,
+  adultsBumped: false,
   children: 0,
   startsOn: null as string | null,
   endsOn: null as string | null,

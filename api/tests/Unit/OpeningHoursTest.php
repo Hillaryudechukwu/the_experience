@@ -102,6 +102,16 @@ class OpeningHoursTest extends TestCase
         $this->assertNull($hours->closesAt(CarbonImmutable::parse('2026-12-23 23:00', 'Europe/Lisbon')));
     }
 
+    public function test_malformed_hours_are_not_always_open_and_do_not_throw(): void
+    {
+        $hours = new OpeningHours(array_fill_keys(
+            ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+            ['00:00-23:59'],
+        ));
+
+        $this->assertFalse($hours->isAlwaysOpen());
+    }
+
     public function test_a_normal_closing_time_is_not_treated_as_always_open(): void
     {
         $hours = new OpeningHours(['mon' => [['09:00', '18:00']]]);

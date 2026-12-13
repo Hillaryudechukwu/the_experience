@@ -87,10 +87,10 @@ final readonly class OpeningHours
 
         foreach (self::DAYS as $day) {
             $ranges = $this->schedule[$day] ?? null;
-            if (! is_array($ranges) || count($ranges) !== 1) {
+            if (! is_array($ranges) || count($ranges) !== 1 || ! is_array($ranges[0]) || count($ranges[0]) !== 2) {
                 return false;
             }
-            [$open, $close] = $ranges[0];
+            [$open, $close] = array_values($ranges[0]);
             if ($open !== '00:00' || ! in_array($close, ['23:59', '24:00'], true)) {
                 return false;
             }
