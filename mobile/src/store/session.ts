@@ -289,14 +289,19 @@ export const useSession = create<SessionState>((set, get) => {
 /** The location + destination + journey block every discovery call needs. */
 export function discoveryPayload(extra: Record<string, unknown> = {}) {
   const s = useSession.getState();
+  /* `here` is a client flag, not an API field. A trip that has not started
+     should be scored in the city, not from wherever the phone is today. */
+  const { here, ...rest } = extra;
+  const coords = s.coords;
+  const useHere = here !== false && s.locationSource === 'device' && coords && s.locationPrecision !== 'off';
 
   return {
     ...(s.destinationId ? { destination_id: s.destinationId } : {}),
     ...(s.destinationSlug ? { destination: s.destinationSlug } : {}),
     ...(s.journeyId ? { journey_id: s.journeyId } : {}),
-    ...(s.locationSource === 'device' && s.coords && s.locationPrecision !== 'off'
-      ? { lat: s.coords.lat, lng: s.coords.lng, location_precision: s.locationPrecision }
+    ...(useHere
+      ? { lat: coords.lat, lng: coords.lng, location_precision: s.locationPrecision }
       : {}),
-    ...extra,
+    ...rest,
   };
 }

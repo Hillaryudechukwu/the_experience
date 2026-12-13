@@ -50,7 +50,9 @@ export function Screen({
       /* Deep enough that the floating guide button never sits on top of the
          last card. A control that covers the content it sits beside is worse
          than one that is slightly further away. */
-      contentContainerStyle={[{ paddingBottom: 132 }, contentStyle]}
+      /* Tab bar, home indicator, and the Ask button. Short of this, the last
+         card — and on Plan, the first day — sits underneath them. */
+      contentContainerStyle={[{ paddingBottom: 180 }, contentStyle]}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
       refreshControl={refreshControl}
@@ -428,23 +430,26 @@ export function SectionHeader({
   const colors = useTheme();
 
   return (
-    <Row justify="space-between" align="flex-end" style={[{ marginTop: space.xxl, marginBottom: space.sm }, style]}>
-      <View style={{ flex: 1, gap: 2 }}>
-        <T variant="h3">{title}</T>
-        {caption ? (
-          <T variant="small" color={colors.text.secondary}>
-            {caption}
-          </T>
-        ) : null}
-      </View>
+    <View style={[{ marginTop: space.xxl, marginBottom: space.sm, gap: 2 }, style]}>
+      <T variant="h3">{title}</T>
+      {caption ? (
+        <T variant="small" color={colors.text.secondary}>
+          {caption}
+        </T>
+      ) : null}
       {action ? (
-        <Pressable onPress={onAction} hitSlop={10} accessibilityRole="button">
+        <Pressable
+          onPress={onAction}
+          hitSlop={10}
+          accessibilityRole="button"
+          style={{ alignSelf: 'flex-start', marginTop: 2 }}
+        >
           <T variant="smallStrong" color={colors.action.primary}>
             {action}
           </T>
         </Pressable>
       ) : null}
-    </Row>
+    </View>
   );
 }
 

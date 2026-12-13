@@ -5,6 +5,7 @@ import { useRouter } from 'expo-router';
 import { API_URL, http } from '../../src/api/client';
 import { BRAND } from '../../src/brand';
 import {
+  useEntitlement,
   useExperienceDna,
   useExportPrivacyData,
   useLogout,
@@ -55,6 +56,7 @@ export default function You() {
   const session = useSession();
 
   const { data: profile, isLoading, isError, refetch } = useProfile();
+  const { data: entitlement } = useEntitlement();
   const { data: dna } = useExperienceDna();
   const { data: passport } = usePassport();
   const update = useUpdateProfile();
@@ -111,8 +113,9 @@ export default function You() {
         {profile.is_guest ? (
           <View style={{ marginTop: space.md, gap: space.sm }}>
             <Note tone="info" icon={<Icon name="info" size={16} color={colors.action.onSoft} />}>
-              Browsing as a guest. Saving, planning and booking all work. Create an account only when you want
-              this across devices.
+              {entitlement?.can_use
+                ? 'Browsing as a guest. Create an account when you want this trip on another device.'
+                : 'Browsing as a guest. A month unlocks saving, planning and booking. Create an account when you want them on another device.'}
             </Note>
             <Row gap={space.sm} wrap>
               <Button label="Create an account" onPress={() => router.push('/account/register')} />

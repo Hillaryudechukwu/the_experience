@@ -108,16 +108,20 @@ export default function Discover() {
   /* What the API records this surface as, which is not what the route is
      called: the routes are hyphenated, the recorded names are snake_case. */
   const surfaceLabel = SURFACE_LABEL[surface];
+  const { data: journey } = useJourney(session.journeyId);
+  /* Before the stay, "near you" is wherever the phone is, which is not the trip. */
+  const todayInCity = isoDate(new Date(), session.destinationTimezone ?? undefined);
+  const stayAhead = !!journey?.starts_on && journey.starts_on > todayInCity;
+  const place = stayAhead ? { here: false as const } : {};
   const payload = useMemo(
-    () => (window ? { window_minutes: window } : mood ? { mood } : {}),
-    [window, mood],
+    () => (window ? { window_minutes: window, ...place } : mood ? { mood, ...place } : { ...place }),
+    [window, mood, stayAhead],
   );
 
   const discovery = useDiscovery(surface as 'now', payload);
-  const hiddenGems = useDiscovery('now', { categories: ['hidden_gem'], limit: 6 }, !window && !mood);
-  const freeNearby = useDiscovery('now', { free_only: true, limit: 6 }, !window && !mood);
+  const hiddenGems = useDiscovery('now', { categories: ['hidden_gem'], limit: 6, ...place }, !window && !mood);
+  const freeNearby = useDiscovery('now', { free_only: true, limit: 6, ...place }, !window && !mood);
   const { data: destination } = useDestination(session.destinationSlug);
-  const { data: journey } = useJourney(session.journeyId);
   const { data: trip } = useTrip(session.tripId);
   const { data: saved } = useSaved();
   const { data: profile } = useProfile();
@@ -222,6 +226,11 @@ export default function Discover() {
   }, [discovery.data, rememberedMood, rememberedWindow, mood, window]);
   const moodLabel = MOODS.find((m) => m.key === mood)?.label ?? null;
   const [top, ...rest] = results;
+  const pickedIds = new Set(results.map((card) => card.id));
+  const gemCards = (hiddenGems.data?.data ?? []).filter((card) => !pickedIds.has(card.id));
+  const freeCards = (freeNearby.data?.data ?? []).filter(
+    (card) => !pickedIds.has(card.id) && !gemCards.some((gem) => gem.id === card.id),
+  );
 
   const todaysItems = useMemo(() => {
     /* The same call onboarding uses to set starts_on. Two copies of this rule
@@ -259,11 +268,17 @@ export default function Discover() {
     profile?.display_name ? `, ${profile.display_name.split(' ')[0]}` : ''
   }`;
 
-  const heroHeadline = context?.window_minutes
-    ? `You have ${windowLabel(context.window_minutes)}${context.next_anchor ? ` before ${context.next_anchor.title.toLowerCase()}` : ''}.`
-    : window
-      ? `${windowLabel(window)} to spend.`
-      : 'Your day is open.';
+  const heroHeadline = stayAhead
+    ? `Your trip starts ${
+        journey?.starts_on && journey.ends_on
+          ? stayRangeLabel(journey.starts_on, journey.ends_on)
+          : 'soon'
+      }.`
+    : context?.window_minutes
+      ? `You have ${windowLabel(context.window_minutes)}${context.next_anchor ? ` before ${context.next_anchor.title.toLowerCase()}` : ''}.`
+      : window
+        ? `${windowLabel(window)} to spend.`
+        : 'Your day is open.';
 
   const emptyCatalogue = !discovery.isLoading && results.length === 0 && discovery.data?.catalogue_empty === true;
   const primary = discovery.data?.primary ?? null;
@@ -274,6 +289,10 @@ export default function Discover() {
     ? preparingCity
       ? 'Preparing this city — finding places worth recommending…'
       : 'Working out what fits…'
+    : stayAhead
+      ? primary
+        ? `For when you arrive: ${primary.place_name}.`
+        : `Ideas for ${session.destinationName ?? 'the city'}, ahead of the days you are there.`
     : primary
       ? nearYou
         ? primary.travel_minutes
@@ -373,10 +392,10 @@ export default function Discover() {
 
       {/* ── Quick time ─────────────────────────────────────────────────── */}
       <Gutter>
-        {/* Two questions now: how long today, and when the trip is. */}
+        {/* Two questions now: how long today, and when the trip is. Wrapped,
+            so Explore my city is a whole chip rather than one cut off by the edge. */}
         <SectionHeader title="What are you working with?" />
-      </Gutter>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.xs }}>
+        <Row gap={space.xs} wrap>
         <Chip
           label="Right now"
           selected={window === null && mood === null}
@@ -442,7 +461,8 @@ export default function Discover() {
             }}
           />
         ) : null}
-      </ScrollView>
+        </Row>
+      </Gutter>
 
       {/* ── Top picks (Figma: 3) ───────────────────────────────────────
           The headline rail: the strongest card in full, then the rest as
@@ -452,14 +472,20 @@ export default function Discover() {
       <Gutter>
         <SectionHeader
           title={
-            window
-              ? `Best use of ${windowLabel(window)}`
-              : mood
-                ? 'Closest to your mood'
-                : `Top picks for your ${partOfDay(context?.local_time, tz)}`
+            stayAhead && !window && !mood
+              ? 'For when you arrive'
+              : window
+                ? `Best use of ${windowLabel(window)}`
+                : mood
+                  ? 'Closest to your mood'
+                  : `Top picks for your ${partOfDay(context?.local_time, tz)}`
           }
           caption={
-            discovery.data ? `Chosen from ${discovery.data.candidates_considered} nearby options` : undefined
+            discovery.data
+              ? stayAhead
+                ? `Chosen from ${discovery.data.candidates_considered} options in ${session.destinationName ?? 'the city'}`
+                : `Chosen from ${discovery.data.candidates_considered} nearby options`
+              : undefined
           }
           action={window || mood ? 'Clear' : results.length > 0 ? 'See all' : undefined}
           onAction={() => {
@@ -658,13 +684,13 @@ export default function Discover() {
       </Gutter>
 
       {/* ── Hidden gems rail ───────────────────────────────────────────── */}
-      {(hiddenGems.data?.data.length ?? 0) > 0 ? (
+      {gemCards.length > 0 ? (
         <>
           <Gutter>
             <SectionHeader title="Hidden gems" caption="Less obvious than the headline attractions" />
           </Gutter>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.sm }}>
-            {hiddenGems.data!.data.map((card) => (
+            {gemCards.map((card) => (
               <ExperienceCardView key={card.id} card={card} variant="rail" surface="hidden_gems" />
             ))}
           </ScrollView>
@@ -672,13 +698,13 @@ export default function Discover() {
       ) : null}
 
       {/* ── Free near you ──────────────────────────────────────────────── */}
-      {(freeNearby.data?.data.length ?? 0) > 0 ? (
+      {freeCards.length > 0 ? (
         <>
           <Gutter>
-            <SectionHeader title="Free near you" />
+            <SectionHeader title={stayAhead ? 'Free in the city' : 'Free near you'} />
           </Gutter>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.sm }}>
-            {freeNearby.data!.data.map((card) => (
+            {freeCards.map((card) => (
               <ExperienceCardView key={card.id} card={card} variant="rail" surface="free_nearby" />
             ))}
           </ScrollView>

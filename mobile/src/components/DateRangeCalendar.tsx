@@ -21,7 +21,7 @@ import { radius, space, TOUCH_TARGET, useTheme } from '../theme';
  * calendarDate() in lib/format.ts.
  */
 
-const WEEKDAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+const WEEKDAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 /** Matches the API's experience.itinerary.max_planned_days. */
 export const MAX_PLANNED_DAYS = 31;
 
@@ -210,7 +210,7 @@ export function DateRangeCalendar({
                     height: TOUCH_TARGET,
                     alignItems: 'center',
                     justifyContent: 'center',
-                    backgroundColor: within ? colors.background.sunken : 'transparent',
+                    backgroundColor: within ? colors.action.soft : 'transparent',
                   }}
                 >
                   <Pressable
@@ -235,7 +235,9 @@ export function DateRangeCalendar({
                           ? colors.text.tertiary
                           : edge
                             ? colors.text.onAccent
-                            : colors.text.primary
+                            : within
+                              ? colors.action.onSoft
+                              : colors.text.primary
                       }
                     >
                       {parts(iso).day}

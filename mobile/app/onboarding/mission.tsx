@@ -33,9 +33,14 @@ export default function Mission() {
     draft.familiarity,
   );
 
+  const waiting = (isFetching || isRefetching) && !data;
+  /* Hold the playbook lines until the request settles, so they do not appear
+     and then get replaced by the tailored set. */
   const suggestions = data?.suggestions?.length
     ? data.suggestions
-    : missionSuggestionsFor(draft.reason);
+    : waiting
+      ? []
+      : missionSuggestionsFor(draft.reason);
 
   return (
     <Screen>
