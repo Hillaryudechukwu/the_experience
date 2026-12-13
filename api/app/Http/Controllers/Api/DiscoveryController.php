@@ -47,6 +47,21 @@ class DiscoveryController extends ApiController
         private readonly EventFinder $eventFinder,
     ) {}
 
+    /**
+     * One recommendation before a month is bought.
+     *
+     * Setup ends on a screen whose job is to show a real answer. The rest of
+     * discovery stays behind the paywall; this is the single card that proves
+     * the trip was understood.
+     */
+    public function preview(Request $request): JsonResponse
+    {
+        /* No catalogue fill: an unpaid request must not start a paid import. */
+        $input = $this->common($request, 'preview', prepare: false);
+
+        return $this->respond($request, $input, 1);
+    }
+
     /** Spec s4.1 — "I'm Here Now". */
     public function now(Request $request): JsonResponse
     {
@@ -488,7 +503,7 @@ class DiscoveryController extends ApiController
         ];
     }
 
-    private function common(Request $request, string $surface): array
+    private function common(Request $request, string $surface, bool $prepare = true): array
     {
         $request->validate([
             'lat' => ['sometimes', 'nullable', 'numeric', 'between:-90,90'],
@@ -521,7 +536,9 @@ class DiscoveryController extends ApiController
             'query' => $request->input('query'),
         ], fn ($v) => $v !== null);
 
-        $this->destinationReadiness->handle($this->actor($request), $input);
+        if ($prepare) {
+            $this->destinationReadiness->handle($this->actor($request), $input);
+        }
 
         return $input;
     }

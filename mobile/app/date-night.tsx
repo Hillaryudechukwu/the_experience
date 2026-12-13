@@ -289,7 +289,12 @@ export default function DateNight() {
               variant="compact"
               recommendationSetId={plan.data?.recommendation_set_id ?? undefined}
               surface="date_night"
-              onPress={() => router.push(`/experience/${card.id}`)}
+              onPress={() =>
+                router.push({
+                  pathname: `/experience/${card.id}`,
+                  params: { now: stop.starts_at, mood: 'romantic' },
+                })
+              }
             />
 
             <GettingATable booking={card.booking} role={stop.role} startsAt={stop.starts_at} />

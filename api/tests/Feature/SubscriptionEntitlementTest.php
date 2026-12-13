@@ -256,4 +256,15 @@ class SubscriptionEntitlementTest extends TestCase
 
         $this->deleteJson('/api/auth/account', [], ['X-Guest-Token' => $token])->assertOk();
     }
+
+    public function test_the_ready_screen_can_ask_for_one_card_without_a_month(): void
+    {
+        Sanctum::actingAs(User::factory()->create());
+
+        $this->postJson('/api/discovery/now', ['destination' => 'lisbon'])->assertStatus(402);
+
+        $this->postJson('/api/discovery/preview', ['destination' => 'lisbon'])
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+    }
 }

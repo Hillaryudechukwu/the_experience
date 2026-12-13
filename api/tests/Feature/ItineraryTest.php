@@ -49,6 +49,119 @@ class ItineraryTest extends TestCase
         }
     }
 
+    public function test_a_family_place_is_left_out_of_a_child_free_trip(): void
+    {
+        $destination = $this->destination();
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+        $date = CarbonImmutable::parse('2026-12-14', 'Europe/London');
+
+        $journey = $this->journey($destination, $actor, [
+            'reason' => 'romantic',
+            'adults' => 2,
+            'children' => 0,
+            'starts_on' => $date->toDateString(),
+            'ends_on' => $date->toDateString(),
+        ]);
+
+        $this->experience($destination, [
+            'slug' => 'aquarium',
+            'title' => 'City aquarium',
+            'categories' => ['family'],
+            'uniqueness' => 99,
+            'iconic_weight' => 99,
+            'romance_score' => 90,
+            'interest_affinity' => ['family' => 95, 'nature' => 90],
+        ]);
+        $this->experience($destination, [
+            'slug' => 'viewpoint',
+            'title' => 'River viewpoint',
+            'categories' => ['romantic'],
+            'romance_score' => 80,
+            'interest_affinity' => ['photography' => 80],
+        ]);
+
+        $trip = Trip::create(array_merge($actor->ownerAttributes(), [
+            'journey_id' => $journey->id,
+            'title' => 'Romantic trip',
+        ]));
+
+        $itinerary = app(ItineraryPlanner::class)->generate($actor, $trip->load('journey.destination'), [
+            'from' => $date->toDateString(),
+            'to' => $date->toDateString(),
+        ]);
+
+        $titles = $itinerary->days->flatMap->items->pluck('title')->all();
+
+        $this->assertContains('River viewpoint', $titles);
+        $this->assertNotContains('City aquarium', $titles);
+    }
+
+    public function test_the_next_stop_does_not_start_the_minute_you_arrive(): void
+    {
+        $destination = $this->destination();
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+        $date = CarbonImmutable::parse('2026-12-14', 'Europe/London');
+
+        $journey = $this->journey($destination, $actor, [
+            'reason' => 'holiday',
+            'pace_override' => 'moderate',
+            'starts_on' => $date->toDateString(),
+            'ends_on' => $date->toDateString(),
+        ]);
+
+        $this->experience($destination, [
+            'slug' => 'first',
+            'title' => 'First stop',
+            'lat' => 51.5074,
+            'lng' => -0.1278,
+            'expected_duration_minutes' => 60,
+            'categories' => ['culture'],
+        ]);
+        $this->experience($destination, [
+            'slug' => 'second',
+            'title' => 'Second stop',
+            'lat' => 51.5300,
+            'lng' => -0.1278,
+            'expected_duration_minutes' => 60,
+            'categories' => ['romantic'],
+        ]);
+
+        $trip = Trip::create(array_merge($actor->ownerAttributes(), [
+            'journey_id' => $journey->id,
+            'title' => 'Two stops',
+        ]));
+
+        $itinerary = app(ItineraryPlanner::class)->generate($actor, $trip->load('journey.destination'), [
+            'from' => $date->toDateString(),
+            'to' => $date->toDateString(),
+        ]);
+
+        $items = $itinerary->days->flatMap->items->where('kind', 'experience')->values();
+        $this->assertGreaterThanOrEqual(2, $items->count());
+
+        $moved = false;
+        for ($i = 1; $i < $items->count(); $i++) {
+            $travel = (int) $items[$i]->travel_minutes_from_previous;
+            if ($travel <= 0) {
+                continue;
+            }
+            $moved = true;
+            $previousEnd = CarbonImmutable::parse($items[$i - 1]->ends_at);
+            $start = CarbonImmutable::parse($items[$i]->starts_at);
+            $buffer = (int) config('experience.itinerary.connection_buffer_minutes');
+
+            $this->assertGreaterThanOrEqual(
+                $travel + $buffer,
+                $previousEnd->diffInMinutes($start),
+                'The next visit should start after the walk plus time to arrive.',
+            );
+        }
+
+        $this->assertTrue($moved, 'The two stops should be far enough apart to need a connection.');
+    }
+
     /** Two generations at once must not both claim the next version, so the trip row is locked first. */
     public function test_the_trip_is_locked_before_the_next_version_is_chosen(): void
     {

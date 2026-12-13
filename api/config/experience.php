@@ -556,6 +556,8 @@ return [
         'default_day_end' => '21:00',
         'anchor_safety_buffer_minutes' => 15,
         'min_gap_between_items_minutes' => 10,
+        /* After the walk itself, so the next visit does not start the minute you arrive. */
+        'connection_buffer_minutes' => 15,
         /* Held free before the day is filled; see ItineraryPlanner::freeWindows. */
         'protected_lunch' => ['12:30', '13:30'],
         'meal_windows' => [

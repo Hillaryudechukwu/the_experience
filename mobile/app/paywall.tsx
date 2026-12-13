@@ -126,7 +126,11 @@ export default function Paywall() {
           <View style={{ padding: space.md, gap: space.sm }}>
             {[
               `${price} for one month`,
-              'Renews until you pause or cancel',
+              Platform.OS === 'android'
+                ? 'Renews until you pause or cancel'
+                : Platform.OS === 'ios'
+                  ? 'Renews until you cancel'
+                  : 'Renews until you cancel in the App Store, or pause or cancel on Google Play',
               'The month you have paid for always runs to its end',
             ].map((line) => (
               <Row key={line} gap={space.xs} align="flex-start">
@@ -154,10 +158,22 @@ export default function Paywall() {
           /* No purchase on web: the stores are the merchant of record, and
              neither sells through a browser. Saying so is better than a
              button that cannot work. */
-          <Note>
-            Subscribe in the {BRAND.name} app on iPhone or Android. Your month works everywhere once
-            it is active, including here.
-          </Note>
+          <>
+            <Note>
+              Subscribe in the {BRAND.name} app on iPhone or Android. Your month works everywhere once
+              it is active, including here.
+            </Note>
+            {!signedIn ? (
+              <>
+                <Button label="Sign in" size="large" onPress={() => router.push('/account/login')} />
+                <Button
+                  label="Create an account"
+                  tone="secondary"
+                  onPress={() => router.push('/account/register')}
+                />
+              </>
+            ) : null}
+          </>
         ) : signedIn && isNativeStorePlatform() ? (
           <NativeSubscriptionActions
             priceLabel={price}

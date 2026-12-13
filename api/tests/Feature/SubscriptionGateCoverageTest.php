@@ -73,6 +73,8 @@ class SubscriptionGateCoverageTest extends TestCase
         'api/auth/password/reset',
         'api/auth/register',
         'api/billing/entitlement',
+        /* The one card on the ready screen, before a month is bought. */
+        'api/discovery/preview',
         'api/health',
         'api/journeys',
         'api/privacy/export',

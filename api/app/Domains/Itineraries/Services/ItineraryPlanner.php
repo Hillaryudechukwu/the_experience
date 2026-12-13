@@ -173,7 +173,7 @@ class ItineraryPlanner
                 }
 
                 [$candidate, $score, $travelMinutes] = $best;
-                $start = $cursor->addMinutes($travelMinutes);
+                $start = $cursor->addMinutes($this->arrivalOffset($travelMinutes));
                 $end = $start->addMinutes($candidate->experience->expected_duration_minutes);
 
                 $plan->add([
@@ -235,7 +235,7 @@ class ItineraryPlanner
         $feasible = [];
 
         foreach ($pool as $candidate) {
-            if ($candidate->point === null) {
+            if ($candidate->point === null || $this->skipsFamilyPlace($candidate, $context)) {
                 continue;
             }
 
@@ -243,7 +243,7 @@ class ItineraryPlanner
                 ? 0
                 : $this->routing->estimate($position, $candidate->point, $context->walkingTolerance)->minutes;
 
-            $start = $remaining->start->addMinutes($travel);
+            $start = $remaining->start->addMinutes($this->arrivalOffset($travel));
             $end = $start->addMinutes($candidate->experience->expected_duration_minutes);
 
             if ($end > $remaining->end) {
@@ -358,7 +358,7 @@ class ItineraryPlanner
     private function insertMeals(DayPlan $plan, CarbonImmutable $date, Journey $journey): void
     {
         foreach (config('experience.itinerary.meal_windows') as $meal => [$from, $to]) {
-            if ($plan->hasMeal($meal)) {
+            if ($plan->hasMeal($meal) || $this->foodAlreadyCovers($plan, $meal, $date)) {
                 continue;
             }
 
@@ -374,6 +374,15 @@ class ItineraryPlanner
                     if ($occupied->overlaps($candidate)) {
                         $clashes = true;
                         break;
+                    }
+                }
+
+                if (! $clashes) {
+                    foreach ($journey->anchors as $anchor) {
+                        if ($anchor->blockedWindow()->overlaps($candidate)) {
+                            $clashes = true;
+                            break;
+                        }
                     }
                 }
 
@@ -402,6 +411,56 @@ class ItineraryPlanner
                 'meta' => ['meal' => $meal],
             ]);
         }
+    }
+
+    /**
+     * A food stop only stands in for a meal when it actually sits in that
+     * meal's held hour. A market at 14:00 is not lunch.
+     */
+    private function foodAlreadyCovers(DayPlan $plan, string $meal, CarbonImmutable $date): bool
+    {
+        $bounds = $meal === 'lunch'
+            ? config('experience.itinerary.protected_lunch')
+            : config("experience.itinerary.meal_windows.{$meal}");
+
+        if (! is_array($bounds) || count($bounds) !== 2) {
+            return false;
+        }
+
+        [$from, $to] = $bounds;
+        $window = new TimeWindow($date->setTimeFromTimeString($from), $date->setTimeFromTimeString($to));
+
+        foreach ($plan->items as $item) {
+            if ($item['kind'] !== 'experience' || ! ($item['meta']['is_food'] ?? false)) {
+                continue;
+            }
+
+            if ((new TimeWindow($item['starts_at'], $item['ends_at']))->overlaps($window)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** A family venue on a trip with no children, unless they asked for family. */
+    private function skipsFamilyPlace(ExperienceCandidate $candidate, ScoringContext $context): bool
+    {
+        $familyInterest = (int) ($context->interestVector['family'] ?? 0);
+
+        return in_array('family', $candidate->categoryKeys, true)
+            && ! $context->hasChildren()
+            && $familyInterest < 50;
+    }
+
+    /** Walk time, plus a few minutes so the next visit does not start on arrival. */
+    private function arrivalOffset(int $travelMinutes): int
+    {
+        if ($travelMinutes <= 0) {
+            return 0;
+        }
+
+        return $travelMinutes + (int) config('experience.itinerary.connection_buffer_minutes', 15);
     }
 
     private function reasonFor(ExperienceCandidate $candidate, ScoringContext $context): string

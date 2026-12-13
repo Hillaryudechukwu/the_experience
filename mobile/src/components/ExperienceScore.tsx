@@ -177,10 +177,12 @@ export function ScoreMedallion({
 export function ScoreBadge({
   score,
   size = 'large',
+  moment = 'Fit right now',
   onExplain,
 }: {
   score: number;
   size?: Size;
+  moment?: string;
   onExplain?: () => void;
 }) {
   const colors = useTheme();
@@ -191,7 +193,7 @@ export function ScoreBadge({
       <ScoreRing score={score} size={size} />
       <View style={{ gap: 2, flexShrink: 1 }}>
         <T variant="label" color={colors.text.tertiary}>
-          Experience Score
+          {moment}
         </T>
         <T variant="bodyStrong" color={colors.text.primary}>
           {band.label}
@@ -210,7 +212,7 @@ export function ScoreBadge({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`Experience Score ${score}. ${band.label}. Tap to see why.`}
+      accessibilityLabel={`${moment} ${score}. ${band.label}. Tap to see why.`}
       onPress={onExplain}
       style={({ pressed }) => ({ opacity: pressed ? 0.8 : 1 })}
     >

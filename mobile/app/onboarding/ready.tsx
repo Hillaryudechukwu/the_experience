@@ -30,9 +30,8 @@ export default function Ready() {
   const entitlement = useEntitlement();
   const canUse = entitlement.data?.can_use === true;
 
-  /* Recommendations are the paid product. Asking for one without a month
-     would only bounce off a 402 halfway through this screen. */
-  const discovery = useDiscovery('now', { limit: 1 }, canUse);
+  /* One real card before a month. The rest of discovery stays behind the paywall. */
+  const discovery = useDiscovery(canUse ? 'now' : 'preview', { limit: 1 }, entitlement.isSuccess);
   const context = discovery.data?.context;
   const top = discovery.data?.data[0];
   const days = stayDayCount(journey?.starts_on, journey?.ends_on);

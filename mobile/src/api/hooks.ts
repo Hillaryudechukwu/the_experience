@@ -354,7 +354,7 @@ export const SURFACE_LABEL = {
 
 /** The three context-engine surfaces: now, time-boxed, mood. */
 export function useDiscovery(
-  surface: 'now' | 'time-boxed' | 'mood',
+  surface: 'now' | 'time-boxed' | 'mood' | 'preview',
   payload: Record<string, unknown> = {},
   enabled = true,
 ) {
@@ -460,10 +460,16 @@ export function useSaveDateNight(tripId: string | null, itineraryId: string | nu
   });
 }
 
-export function useExperience(id: string) {
+export function useExperience(id: string, scoring: { now?: string; mood?: string } = {}) {
+  const query = queryString({
+    ...discoveryPayload(),
+    ...(scoring.now ? { now: scoring.now } : {}),
+    ...(scoring.mood ? { mood: scoring.mood } : {}),
+  });
+
   return useQuery({
-    queryKey: keys.experience(id),
-    queryFn: () => wrapped(http.get<{ data: ExperienceDetail }>(`/experiences/${id}?${queryString(discoveryPayload())}`)),
+    queryKey: [...keys.experience(id), scoring.now ?? '', scoring.mood ?? ''],
+    queryFn: () => wrapped(http.get<{ data: ExperienceDetail }>(`/experiences/${id}?${query}`)),
   });
 }
 

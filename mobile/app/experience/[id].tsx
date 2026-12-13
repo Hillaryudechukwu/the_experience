@@ -49,13 +49,18 @@ import { useBackTo } from '../../src/lib/navigation';
  * can tell what is current from what is merely true in general.
  */
 export default function ExperienceScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, now, mood } = useLocalSearchParams<{ id: string; now?: string; mood?: string }>();
+  const scoredAt = typeof now === 'string' ? now : undefined;
+  const scoredMood = typeof mood === 'string' ? mood : undefined;
   const colors = useTheme();
   const router = useRouter();
   const goBack = useBackTo('/(tabs)');
   const insets = useSafeAreaInsets();
 
-  const { data, isLoading, isError, error } = useExperience(id!);
+  const { data, isLoading, isError, error } = useExperience(id!, {
+    now: scoredAt,
+    mood: scoredMood,
+  });
   const toggleSave = useToggleSave(id!);
   const markComplete = useMarkComplete(id!);
   const writeJournal = useWriteJournal(id!);
@@ -182,7 +187,12 @@ export default function ExperienceScreen() {
           <Card level="card">
             <View style={{ padding: space.md, gap: space.md }}>
               {data.experience_score !== null ? (
-                <ScoreBadge score={data.experience_score} size="large" onExplain={() => setExplaining(true)} />
+                <ScoreBadge
+                  score={data.experience_score}
+                  size="large"
+                  moment={scoredAt ? 'Fit for this time' : 'Fit right now'}
+                  onExplain={() => setExplaining(true)}
+                />
               ) : null}
 
               {dynamic.rating ? (

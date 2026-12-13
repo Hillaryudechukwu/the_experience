@@ -45,9 +45,6 @@ final class DayPlan
             if (($item['meta']['meal'] ?? null) === $meal) {
                 return true;
             }
-            if ($item['kind'] === 'experience' && ($item['meta']['is_food'] ?? false)) {
-                return true;
-            }
         }
 
         return false;

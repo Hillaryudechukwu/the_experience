@@ -107,6 +107,9 @@ Route::middleware(['guest.actor', 'throttle:api'])->group(function () {
     Route::post('destination-imports/{import}/retry', [DestinationImportController::class, 'retry'])->middleware(['subscribed', 'throttle:10,1']);
     Route::get('destinations/{destination}', [DestinationController::class, 'show']);
 
+    /* One card after setup, before a month. The rest of discovery stays gated. */
+    Route::post('discovery/preview', [DiscoveryController::class, 'preview'])->middleware('throttle:30,1');
+
     /*
      * Everything behind the paywall (Subscription JEM §11 P2).
      *

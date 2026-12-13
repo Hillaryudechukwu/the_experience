@@ -158,7 +158,7 @@ export default function Guide() {
                     {bubble.experiences.map((experience) => (
                       <Chip
                         key={experience.experience_id}
-                        label={`${experience.title} · ${experience.score}`}
+                        label={`${experience.title} · fit ${experience.score}`}
                         onPress={() => router.push(`/experience/${experience.experience_id}`)}
                         tone="accent"
                         size="small"
