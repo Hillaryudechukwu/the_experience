@@ -784,7 +784,7 @@ export function useAddTripItem() {
   const client = useQueryClient();
 
   return useMutation({
-    mutationFn: (body: { tripId: string; experience_id: string; date: string; starts_at: string }) =>
+    mutationFn: (body: { tripId: string; experience_id: string; date: string; starts_at?: string }) =>
       wrapped(http.post<{ data: { id: string } }>(`/trips/${body.tripId}/items`, {
         experience_id: body.experience_id,
         date: body.date,

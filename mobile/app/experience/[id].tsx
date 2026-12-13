@@ -64,6 +64,8 @@ export default function ExperienceScreen() {
   const createTrip = useCreateTrip();
   const addToDay = useAddTripItem();
   const adding = createTrip.isPending || addToDay.isPending;
+  /* Without the stay's dates the day would be guessed, so wait for them. */
+  const journeyLoading = !!session.journeyId && !journey;
 
   const { data, isLoading, isError, error } = useExperience(id!);
   const toggleSave = useToggleSave(id!);
@@ -128,7 +130,14 @@ export default function ExperienceScreen() {
 
   /* Adaptive CTA (Figma: 20) — what this place actually needs next. */
   const addThisToTheDay = async () => {
-    if (adding) return;
+    if (adding || journeyLoading) return;
+
+    const timezone = journey?.destination.timezone ?? session.destinationTimezone ?? 'UTC';
+    const date = dayForStay(journey?.starts_on, journey?.ends_on, timezone);
+    if (date === null) {
+      showAlert('This trip has ended', 'Start a new trip to add places to a day.');
+      return;
+    }
 
     try {
       let tripId = session.tripId;
@@ -142,8 +151,6 @@ export default function ExperienceScreen() {
         tripId = created.id;
       }
 
-      const timezone = journey?.destination.timezone ?? session.destinationTimezone ?? 'UTC';
-      const date = dayForStay(journey?.starts_on, journey?.ends_on, timezone);
       await addToDay.mutateAsync({
         tripId,
         experience_id: data.id,
@@ -157,8 +164,12 @@ export default function ExperienceScreen() {
   };
 
   const primaryCta = dynamic.offers.length > 0
-    ? { label: 'Check tickets', onPress: () => setExpanded('offers') }
-    : { label: adding ? 'Adding…' : 'Add to my day', onPress: () => void addThisToTheDay() };
+    ? { label: 'Check tickets', onPress: () => setExpanded('offers'), disabled: false }
+    : {
+        label: adding ? 'Adding…' : 'Add to my day',
+        onPress: () => void addThisToTheDay(),
+        disabled: journeyLoading,
+      };
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background.base }}>
@@ -557,7 +568,13 @@ export default function ExperienceScreen() {
               style={{ flex: 1.4 }}
             />
           ) : (
-            <Button label={primaryCta.label} onPress={primaryCta.onPress} haptic="medium" style={{ flex: 1.4 }} />
+            <Button
+              label={primaryCta.label}
+              onPress={primaryCta.onPress}
+              disabled={primaryCta.disabled}
+              haptic="medium"
+              style={{ flex: 1.4 }}
+            />
           )}
         </Row>
       </View>
@@ -1018,8 +1035,8 @@ function OfferCard({ offer, experienceId }: { offer: Offer; experienceId: string
   );
 }
 
-/** Today if the stay covers it, otherwise the first day of the stay. */
-function dayForStay(starts: string | null | undefined, ends: string | null | undefined, timezone: string): string {
+/** Today, kept inside the stay: its first day if it has not begun, null if it is over. */
+function dayForStay(starts: string | null | undefined, ends: string | null | undefined, timezone: string): string | null {
   const today = new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone,
     year: 'numeric',
@@ -1027,16 +1044,20 @@ function dayForStay(starts: string | null | undefined, ends: string | null | und
     day: '2-digit',
   }).format(new Date());
 
-  if (starts && ends && today >= starts && today <= ends) return today;
-  return starts ?? today;
+  if (ends && today > ends) return null;
+  if (starts && today < starts) return starts;
+  return today;
 }
 
-/** A sunset place goes on the day at 17:00, not whenever the screen was opened. */
-function startFor(date: string, best: string[]): string {
+/**
+ * A clock time that suits the place. A sunset place gets none: the server
+ * sets it from that day's sunset, which the phone does not know.
+ */
+function startFor(date: string, best: string[]): string | undefined {
   const laterOnly = best.length > 0 && best.every((slot) => slot === 'golden_hour' || slot === 'evening' || slot === 'night');
-  const clock = laterOnly
-    ? '17:00:00'
-    : best.includes('morning')
+  if (laterOnly) return undefined;
+
+  const clock = best.includes('morning')
       ? '10:00:00'
       : best.includes('evening') || best.includes('night')
         ? '18:30:00'

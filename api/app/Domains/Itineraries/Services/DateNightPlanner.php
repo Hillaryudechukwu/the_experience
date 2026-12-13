@@ -107,7 +107,7 @@ class DateNightPlanner
         $notice = match (true) {
             $stops === [] => 'Nothing fits that evening. An earlier start or a bigger budget would open more up.',
             ! $this->hasRole($stops, 'dinner') => 'No dinner spot fits that evening, so this is the rest of it. An earlier start would open more up.',
-            $includeNightcap && ! $this->hasRole($stops, 'nightcap') => 'No drink close enough to dinner fit the rest of the evening.',
+            $includeNightcap && ! $this->hasRole($stops, 'nightcap') => 'No drink fit after dinner this evening.',
             default => null,
         };
 
@@ -309,23 +309,23 @@ class DateNightPlanner
             return null;
         }
 
-        /* "Treat ourselves" is a meal you pay for. A free hall can still be
-           dinner when nothing paid is open, and a low budget may want it. */
-        if ($role === 'dinner' && ($config['budget'] ?? 'relaxed') !== 'low') {
-            $paid = array_filter(
-                $feasible,
-                fn (array $row) => ! $row[0]->candidate->experience->is_free,
-            );
-            if ($paid !== []) {
-                $feasible = $paid;
-            }
-        }
-
         $ranked = $this->moodBlend->apply(array_column($feasible, 0), $base);
 
         $ranked = array_values(array_filter($ranked, fn (ScoredExperience $s) => $s->score >= self::MIN_SCORE));
         if ($ranked === []) {
             return null;
+        }
+
+        /* "Treat ourselves" is a meal you pay for. A free hall can still be
+           dinner when no paid place is good enough, and a low budget may want it. */
+        if ($role === 'dinner' && ($config['budget'] ?? 'relaxed') !== 'low') {
+            $paid = array_values(array_filter(
+                $ranked,
+                fn (ScoredExperience $s) => ! $s->candidate->experience->is_free,
+            ));
+            if ($paid !== []) {
+                $ranked = $paid;
+            }
         }
 
         usort($ranked, function (ScoredExperience $a, ScoredExperience $b) use ($feasible) {

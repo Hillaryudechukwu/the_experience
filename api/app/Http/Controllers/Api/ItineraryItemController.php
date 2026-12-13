@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Domains\Analytics\Actions\RecordBehaviouralEvent;
 use App\Domains\Experiences\Models\Experience;
+use App\Domains\ExternalSources\Contracts\WeatherProvider;
 use App\Domains\Journeys\Models\JourneyAnchor;
 use App\Domains\Notifications\Services\NotificationEnqueuer;
 use App\Domains\Shared\ValueObjects\TimeWindow;
@@ -23,6 +24,7 @@ class ItineraryItemController extends ApiController
     public function __construct(
         private readonly RecordBehaviouralEvent $events,
         private readonly NotificationEnqueuer $notifications,
+        private readonly WeatherProvider $weather,
     ) {}
 
     public function store(Request $request, string $itinerary): JsonResponse
@@ -58,29 +60,47 @@ class ItineraryItemController extends ApiController
         $data = $request->validate([
             'experience_id' => ['required', 'uuid', 'exists:experiences,id'],
             'date' => ['required', 'date'],
-            'starts_at' => ['required', 'date'],
+            /* Left out for a sunset place: the server knows when the sun sets. */
+            'starts_at' => ['nullable', 'date'],
         ]);
 
         $model = Trip::with('journey.destination', 'journey.anchors')->ownedBy($this->actor($request))->findOrFail($trip);
-        $itinerary = $model->currentItinerary() ?? $model->itineraries()->create([
-            'version' => ((int) $model->itineraries()->max('version')) + 1,
-            'generated_at' => CarbonImmutable::now(),
-            'engine_version' => config('experience.itinerary.engine_version'),
-            'objective_value' => 0,
-            'diagnostics' => ['source' => 'added'],
-            'is_current' => true,
-        ]);
-        $itinerary->setRelation('trip', $model);
-
-        $item = $this->add(
-            $request,
-            $itinerary,
-            Experience::findOrFail($data['experience_id']),
-            $data['date'],
-            $this->localStart($itinerary, $data['starts_at']),
-            null,
-            'You added this',
+        $journey = $model->journey;
+        $day = CarbonImmutable::parse($data['date'])->toDateString();
+        abort_if(
+            ($journey->starts_on !== null && $day < $journey->starts_on->toDateString())
+                || ($journey->ends_on !== null && $day > $journey->ends_on->toDateString()),
+            422,
+            'That day is not part of this trip.',
         );
+        $experience = Experience::findOrFail($data['experience_id']);
+
+        /* Two taps at once must not each create a "current" plan, so the trip row is locked first. */
+        $item = DB::transaction(function () use ($request, $model, $experience, $data, $day) {
+            Trip::query()->whereKey($model->getKey())->lockForUpdate()->first();
+
+            $itinerary = $model->currentItinerary() ?? $model->itineraries()->create([
+                'version' => ((int) $model->itineraries()->max('version')) + 1,
+                'generated_at' => CarbonImmutable::now(),
+                'engine_version' => config('experience.itinerary.engine_version'),
+                'objective_value' => 0,
+                'diagnostics' => ['source' => 'added'],
+                'is_current' => true,
+            ]);
+            $itinerary->setRelation('trip', $model);
+
+            return $this->add(
+                $request,
+                $itinerary,
+                $experience,
+                $day,
+                isset($data['starts_at'])
+                    ? $this->localStart($itinerary, $data['starts_at'])
+                    : $this->beforeSunset($itinerary, $day),
+                null,
+                'You added this',
+            );
+        });
 
         return response()->json(['data' => $this->present($item)], 201);
     }
@@ -199,6 +219,25 @@ class ItineraryItemController extends ApiController
         $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
 
         return CarbonImmutable::parse($startsAt, $timezone);
+    }
+
+    /** 45 minutes before the forecast sunset on that day, or 18:00 without a forecast, as the planner does. */
+    private function beforeSunset(Itinerary $itinerary, string $day): CarbonImmutable
+    {
+        $destination = $itinerary->trip->journey->destination;
+        $timezone = $destination->timezone ?? 'UTC';
+        $date = CarbonImmutable::parse($day, $timezone);
+
+        try {
+            $sunset = $this->weather->forecast($destination->point(), CarbonImmutable::now($timezone))->sunset;
+        } catch (\Throwable) {
+            $sunset = null;
+        }
+
+        /* The forecast's clock is already local time, whatever zone it was parsed in. */
+        return $sunset !== null
+            ? $date->setTime((int) $sunset->format('G'), (int) $sunset->format('i'))->subMinutes(45)
+            : $date->setTime(18, 0);
     }
 
     /** Without an end, the item runs for the experience's usual length. */

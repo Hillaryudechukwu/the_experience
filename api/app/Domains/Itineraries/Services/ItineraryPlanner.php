@@ -147,7 +147,7 @@ class ItineraryPlanner
         /* A viewpoint that is only worth it at sunset must not be spent at
            11:00 just because the morning slot is filled first. One place is
            held until that hour, and the rest of the day is planned around it. */
-        $notBefore = $this->laterNotBefore($date, $this->sunsetOn($date, $baseContext));
+        $notBefore = $this->laterNotBefore($date, $this->sunsetOn($date, $timezone, $baseContext));
         $holding = $this->hasLaterOnly($pool) && $this->windowReaches($windows, $notBefore);
 
         $budgetRemaining = $journey->daily_budget_minor;
@@ -160,6 +160,7 @@ class ItineraryPlanner
 
             while ($plan->experienceCount() < $maxItems) {
                 $onlyLater = $holding && $plan->experienceCount() >= $maxItems - 1;
+                $beforeHold = $cursor;
                 if ($onlyLater && $cursor < $notBefore) {
                     if ($notBefore >= $window->end) {
                         break;
@@ -185,6 +186,13 @@ class ItineraryPlanner
                 );
 
                 if ($best === null) {
+                    /* The held place cannot be scheduled after all: give the
+                       slot back to the rest of the day rather than leave it empty. */
+                    if ($onlyLater) {
+                        $holding = false;
+                        $cursor = $beforeHold;
+                        continue;
+                    }
                     /* Nothing left that belongs in the morning. Move to the
                        held hour instead of ending the day without it. */
                     if ($holding && $cursor < $notBefore && $notBefore < $window->end) {
@@ -367,15 +375,19 @@ class ItineraryPlanner
         return false;
     }
 
-    /** Clock time of the forecast sunset, on the day being planned. */
-    private function sunsetOn(CarbonImmutable $date, ScoringContext $context): ?CarbonImmutable
+    /**
+     * Clock time of the forecast sunset, on the day being planned, in the
+     * destination's timezone. The forecast's clock is already local time
+     * (it is requested with timezone=auto), whatever zone it was parsed in.
+     */
+    private function sunsetOn(CarbonImmutable $date, string $timezone, ScoringContext $context): ?CarbonImmutable
     {
         $sunset = $context->weather?->sunset;
         if ($sunset === null) {
             return null;
         }
 
-        return $date->setTimezone($sunset->getTimezone())->setTime((int) $sunset->format('G'), (int) $sunset->format('i'));
+        return $date->setTimezone($timezone)->setTime((int) $sunset->format('G'), (int) $sunset->format('i'));
     }
 
     /** When a sunset place may start: 45 minutes before sunset, or 18:00 when there is no forecast. */

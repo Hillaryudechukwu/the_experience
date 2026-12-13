@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Domains\ExternalSources\Contracts\WeatherProvider;
+use App\Domains\ExternalSources\DTO\WeatherSnapshot;
 use App\Domains\ExternalSources\Models\ProviderProduct;
 use App\Domains\Identity\Models\GuestSession;
 use App\Domains\Itineraries\Services\ItineraryPlanner;
 use App\Domains\Journeys\Models\Journey;
 use App\Domains\Shared\ValueObjects\Actor;
+use App\Domains\Shared\ValueObjects\Freshness;
+use App\Domains\Shared\ValueObjects\GeoPoint;
 use App\Domains\Shared\ValueObjects\TimeWindow;
 use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
@@ -108,12 +112,27 @@ class ItineraryTest extends TestCase
         $this->assertStringContainsString('clashes', $response->json('message'));
     }
 
+    /* A summer date in a city ahead of UTC, so local midnight is the day before in UTC. */
     public function test_a_sunset_place_is_held_until_late_in_the_day(): void
     {
-        $destination = $this->destination();
+        $destination = $this->destination(['timezone' => 'Europe/Paris']);
         $guest = GuestSession::create(['token' => Str::random(40)]);
         $actor = new Actor(guestSessionId: $guest->id);
-        $date = CarbonImmutable::now('Europe/London')->addDay()->startOfDay();
+        $date = CarbonImmutable::parse('2027-07-10', 'Europe/Paris');
+
+        /* As OpenMeteo gives it: local clock time, parsed as if it were UTC. */
+        $this->swap(WeatherProvider::class, new class implements WeatherProvider
+        {
+            public function key(): string
+            {
+                return 'fake';
+            }
+
+            public function forecast(GeoPoint $point, CarbonImmutable $from, int $hours = 24): WeatherSnapshot
+            {
+                return new WeatherSnapshot('clear', 24.0, 0, [], Freshness::live('fake'), CarbonImmutable::parse('2027-07-10T19:42'));
+            }
+        });
 
         $journey = $this->journey($destination, $actor, [
             'reason' => 'romantic',
@@ -161,7 +180,8 @@ class ItineraryTest extends TestCase
 
         $sunset = $itinerary->days->flatMap->items->firstWhere('title', 'Sunset viewpoint');
         $this->assertNotNull($sunset, 'The sunset place should be on the day.');
-        $start = CarbonImmutable::parse($sunset->starts_at)->setTimezone('Europe/London');
+        $start = CarbonImmutable::parse($sunset->starts_at)->setTimezone('Europe/Paris');
+        $this->assertTrue($start->isSameDay($date), 'The sunset place is on the day being planned.');
         $this->assertGreaterThanOrEqual(18, (int) $start->format('G'), 'A sunset place starts in the evening, not the morning.');
     }
 
@@ -197,6 +217,63 @@ class ItineraryTest extends TestCase
         $this->assertTrue(
             CarbonImmutable::parse($item->starts_at)->setTimezone('Europe/London')->equalTo($date->setTime(17, 0)),
         );
+    }
+
+    public function test_a_sunset_place_added_without_a_time_starts_before_sunset(): void
+    {
+        $destination = $this->destination();
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+        $date = CarbonImmutable::parse('2027-07-10', 'Europe/London');
+
+        $journey = $this->journey($destination, $actor, [
+            'starts_on' => $date->toDateString(),
+            'ends_on' => $date->toDateString(),
+        ]);
+        $experience = $this->experience($destination, [
+            'slug' => 'viewpoint',
+            'title' => 'Sunset viewpoint',
+            'expected_duration_minutes' => 40,
+        ]);
+        $trip = Trip::create(array_merge($actor->ownerAttributes(), [
+            'journey_id' => $journey->id,
+            'title' => 'London',
+        ]));
+
+        $this->postJson("/api/trips/{$trip->id}/items", [
+            'experience_id' => $experience->id,
+            'date' => $date->toDateString(),
+        ], ['X-Guest-Token' => $guest->token])->assertCreated();
+
+        $item = $trip->fresh()->currentItinerary()->days->flatMap->items->first();
+        $start = CarbonImmutable::parse($item->starts_at)->setTimezone('Europe/London');
+        $this->assertTrue($start->isSameDay($date));
+        $this->assertGreaterThanOrEqual(17, (int) $start->format('G'), 'Set from the sunset, not the time of the request.');
+    }
+
+    public function test_adding_to_a_day_outside_the_trip_is_refused(): void
+    {
+        $destination = $this->destination();
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+
+        $journey = $this->journey($destination, $actor, [
+            'starts_on' => '2027-07-10',
+            'ends_on' => '2027-07-12',
+        ]);
+        $experience = $this->experience($destination, ['slug' => 'gallery', 'title' => 'Gallery']);
+        $trip = Trip::create(array_merge($actor->ownerAttributes(), [
+            'journey_id' => $journey->id,
+            'title' => 'London',
+        ]));
+
+        $this->postJson("/api/trips/{$trip->id}/items", [
+            'experience_id' => $experience->id,
+            'date' => '2027-07-20',
+            'starts_at' => '2027-07-20T10:00:00',
+        ], ['X-Guest-Token' => $guest->token])->assertStatus(422);
+
+        $this->assertNull($trip->fresh()->currentItinerary());
     }
 
     public function test_an_item_in_a_genuinely_free_slot_is_accepted(): void
