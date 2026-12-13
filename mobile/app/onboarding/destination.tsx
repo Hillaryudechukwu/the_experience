@@ -41,6 +41,7 @@ export default function Destination() {
   const router = useRouter();
   const [query, setQuery] = useState('');
   const [locating, setLocating] = useState(false);
+  const [saving, setSaving] = useState(false);
   const locateRequest = useRef(0);
   const committing = useRef(false);
   const [locationNote, setLocationNote] = useState<string | null>(null);
@@ -158,7 +159,11 @@ export default function Destination() {
     try {
       const permission = await checkOrRequestLocationPermission(true);
 
-      if (!current()) return;
+      if (!current()) {
+        /* Cancelled, but a refusal is still a refusal. */
+        if (permission === 'denied') await setLocationPrecision('off');
+        return;
+      }
 
       if (permission === 'unavailable') {
         /* Services off or no answer from the OS: not a refusal, so keep the setting. */
@@ -176,6 +181,7 @@ export default function Destination() {
       const coords = await getDeviceCoords();
       if (!current()) return;
       committing.current = true;
+      setSaving(true);
       await setCoords(coords, 'precise');
 
       const nearest = covered
@@ -205,6 +211,7 @@ export default function Destination() {
     } finally {
       if (current()) {
         committing.current = false;
+        setSaving(false);
         setLocating(false);
       }
     }
@@ -255,7 +262,12 @@ export default function Destination() {
 
       <Gutter style={{ marginTop: space.lg }}>
         {locating ? (
-          <Button label="Cancel" tone="secondary" onPress={cancelLocate} />
+          <Button
+            label={saving ? 'Saving…' : 'Cancel'}
+            tone="secondary"
+            onPress={cancelLocate}
+            disabled={saving}
+          />
         ) : (
           <Button
             label="I'm already here"

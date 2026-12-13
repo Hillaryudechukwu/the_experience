@@ -90,14 +90,6 @@ export default function Purpose() {
         {!showAll ? (
           <Button label="Show every reason" tone="tertiary" onPress={() => setShowAll(true)} style={{ marginTop: space.sm }} />
         ) : null}
-
-        <Button
-          label="Continue"
-          size="large"
-          onPress={() => router.push('/onboarding/mission')}
-          disabled={!draft.reason}
-          style={{ marginTop: space.lg }}
-        />
       </Gutter>
 
       <Gutter>
@@ -114,6 +106,14 @@ export default function Purpose() {
         </Row>
       </Gutter>
 
+      <Gutter style={{ marginTop: space.xxl }}>
+        <Button
+          label="Continue"
+          size="large"
+          onPress={() => router.push('/onboarding/mission')}
+          disabled={!draft.reason}
+        />
+      </Gutter>
     </Screen>
   );
 }

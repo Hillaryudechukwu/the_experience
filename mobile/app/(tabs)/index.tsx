@@ -279,12 +279,14 @@ export default function Discover() {
         ? `${windowLabel(window)} to spend.`
         : 'Your day is open.';
 
-  const emptyCatalogue = !discovery.isLoading && results.length === 0 && discovery.data?.catalogue_empty === true;
+  /* A query held back for the journey is still loading, not an empty answer. */
+  const discoveryLoading = !journeySettled || discovery.isLoading;
+  const emptyCatalogue = !discoveryLoading && results.length === 0 && discovery.data?.catalogue_empty === true;
   const primary = discovery.data?.primary ?? null;
   const precision = context?.location_precision;
   const nearYou = precision === 'precise' || precision === 'approximate';
 
-  const heroDetail = discovery.isLoading || preparingCity
+  const heroDetail = discoveryLoading || preparingCity
     ? preparingCity
       ? 'Preparing this city — finding places worth recommending…'
       : 'Working out what fits…'
@@ -310,7 +312,10 @@ export default function Discover() {
       refreshControl={
         <RefreshControl
           refreshing={discovery.isFetching}
-          onRefresh={() => discovery.refetch()}
+          onRefresh={() => {
+            /* refetch() ignores `enabled`: before the journey is in, it would ask from the phone. */
+            if (journeySettled) discovery.refetch();
+          }}
           tintColor={colors.action.primary}
         />
       }
@@ -502,7 +507,7 @@ export default function Discover() {
       </Gutter>
 
       <Gutter>
-        {discovery.isLoading || preparingCity ? (
+        {discoveryLoading || preparingCity ? (
           <Card level="card">
             <View style={{ padding: space.md, gap: space.sm }}>
               <Skeleton height={140} />
@@ -532,7 +537,7 @@ export default function Discover() {
           />
         ) : null}
 
-        {!discovery.isLoading && !preparingCity && results.length === 0 && !discovery.isError ? (
+        {!discoveryLoading && !preparingCity && results.length === 0 && !discovery.isError ? (
           <EmptyState
             title={emptyCatalogue ? 'Nothing loaded for this city yet' : 'Nothing strong fits all of that'}
             body={
@@ -662,8 +667,8 @@ export default function Discover() {
               void clearAndRefresh(['mood']).then(() => setMood(null));
             }}
           />
-          {discovery.isLoading ? <Loading label="Finding the closest fit" /> : null}
-          {!discovery.isLoading && results.length === 0 ? (
+          {discoveryLoading ? <Loading label="Finding the closest fit" /> : null}
+          {!discoveryLoading && results.length === 0 ? (
             <Note>Nothing fits that mood right now. Try another, or clear it.</Note>
           ) : null}
           {results.slice(0, 4).map((card) => (

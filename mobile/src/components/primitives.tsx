@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSegments } from 'expo-router';
 
 import { useChrome } from '../store/chrome';
 import { elevation, radius, space, typeScale, type ColorTokens, type TypeVariant, useTheme } from '../theme';
@@ -34,6 +35,8 @@ export function Screen({
   tone?: 'base' | 'warm' | 'elevated';
 }) {
   const colors = useTheme();
+  /* Only tab screens have the tab bar under them. */
+  const inTabs = useSegments()[0] === '(tabs)';
   const background =
     tone === 'warm' ? colors.background.warm : tone === 'elevated' ? colors.background.elevated : colors.background.base;
 
@@ -52,7 +55,7 @@ export function Screen({
          than one that is slightly further away. */
       /* Tab bar, home indicator, and the Ask button. Short of this, the last
          card — and on Plan, the first day — sits underneath them. */
-      contentContainerStyle={[{ paddingBottom: 180 }, contentStyle]}
+      contentContainerStyle={[{ paddingBottom: inTabs ? 180 : 132 }, contentStyle]}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
       refreshControl={refreshControl}
