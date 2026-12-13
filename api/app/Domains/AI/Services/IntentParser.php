@@ -151,11 +151,11 @@ class IntentParser
         }
 
         /* "Tonight" is the evening they named, not whatever hour the question
-           was asked. Without this, "something romantic tonight" is answered
-           as one place worth their time right now. */
+           was asked. ContextEngine scores it at the evening's start; it is
+           not a filter on what can be recommended. */
         if ($this->mentions($text, ['tonight', 'this evening', 'later tonight'])) {
             $intent['echo'][] = 'tonight';
-            $intent['when'] = 'tonight';
+            $intent['filters']['tonight'] = true;
         }
 
         if ($this->mentions($text, ['walking distance', 'near me', 'nearby', 'close to me', 'around here'])) {
@@ -177,9 +177,9 @@ class IntentParser
         /* Only fall back to a text query when nothing structured was understood.
            Otherwise "free things for children" would also demand those three
            words appear in the title, and match nothing. */
-        $structured = array_diff_key($intent['filters'], array_flip(['radius_metres']));
+        $structured = array_diff_key($intent['filters'], array_flip(['radius_metres', 'tonight']));
 
-        if ($structured === [] && $intent['window_minutes'] === null && $intent['mood'] === null && ! isset($intent['when'])) {
+        if ($structured === [] && $intent['window_minutes'] === null && $intent['mood'] === null) {
             $intent['filters']['query'] = $this->freeText($text);
         }
 
@@ -188,7 +188,7 @@ class IntentParser
 
     private function freeText(string $text): ?string
     {
-        $stripped = preg_replace('/\b(what|whats|where|when|can|i|me|my|the|a|an|is|are|to|do|for|near|with|something|things|good|best|show|find|any)\b/', ' ', $text);
+        $stripped = preg_replace('/\b(what|whats|where|when|can|i|me|my|the|a|an|is|are|to|do|for|near|with|something|things|good|best|show|find|any|tonight|this evening|later)\b/', ' ', $text);
         $stripped = trim(preg_replace('/\s+/', ' ', (string) $stripped));
 
         return mb_strlen($stripped) >= 4 && str_word_count($stripped) <= 4 ? $stripped : null;

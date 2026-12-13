@@ -20,8 +20,16 @@ class IntentParserTest extends TestCase
         $this->assertSame('romantic', $intent['mood']);
         $this->assertContains('something romantic', $intent['echo']);
         $this->assertContains('tonight', $intent['echo']);
-        $this->assertSame('tonight', $intent['when']);
+        $this->assertTrue($intent['filters']['tonight']);
         $this->assertArrayNotHasKey('best_time', $intent['filters']);
+    }
+
+    public function test_tonight_does_not_drop_what_they_asked_for(): void
+    {
+        $intent = app(IntentParser::class)->parse('fado tonight', CarbonImmutable::parse('2026-12-13 11:20', 'Europe/Lisbon'));
+
+        $this->assertSame('fado', $intent['filters']['query']);
+        $this->assertTrue($intent['filters']['tonight']);
     }
 
     public function test_a_hungry_mood_is_not_echoed_as_something_hungry(): void

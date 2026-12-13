@@ -109,6 +109,14 @@ final readonly class OpeningHours
     public function closesAt(CarbonImmutable $at): ?CarbonImmutable
     {
         if ($this->isAlwaysOpenOn($at)) {
+            /* No closing time today, unless tomorrow's exception does not
+               pick up at midnight: then the day ends at midnight. */
+            $midnight = $at->addDay()->startOfDay();
+            $tomorrow = $this->schedule['exceptions'][$midnight->toDateString()] ?? null;
+            if (is_array($tomorrow) && ! in_array('00:00', array_column($tomorrow, 0), true)) {
+                return $midnight;
+            }
+
             return null;
         }
 

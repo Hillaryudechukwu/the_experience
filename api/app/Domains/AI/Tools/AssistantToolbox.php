@@ -115,6 +115,7 @@ class AssistantToolbox
             'max_price_minor' => $arguments['max_price_minor'] ?? null,
             'query' => $arguments['query'] ?? null,
             'radius_metres' => $arguments['radius_metres'] ?? null,
+            'tonight' => $arguments['tonight'] ?? null,
         ], fn ($v) => $v !== null), ['surface' => 'assistant']);
 
         $result = $this->recommendations->recommend($actor, $input, (int) ($arguments['limit'] ?? 4));

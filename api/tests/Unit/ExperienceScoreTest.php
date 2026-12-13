@@ -126,6 +126,21 @@ class ExperienceScoreTest extends TestCase
         $this->assertNotContains('You asked for sunset', $asked);
     }
 
+    public function test_tonight_asked_in_the_morning_is_scored_for_the_evening(): void
+    {
+        \Carbon\CarbonImmutable::setTestNow('2026-12-13 11:20:00');
+        $destination = $this->destination();
+
+        $context = app(ContextEngine::class)->build(new Actor(), [
+            'destination_id' => $destination->id,
+            'tonight' => true,
+        ]);
+
+        \Carbon\CarbonImmutable::setTestNow();
+
+        $this->assertSame('19:00', $context->now->format('H:i'));
+    }
+
     public function test_a_component_without_data_is_neutral_rather_than_zero(): void
     {
         $destination = $this->destination();

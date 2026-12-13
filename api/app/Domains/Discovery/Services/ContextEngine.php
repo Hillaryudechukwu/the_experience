@@ -57,6 +57,12 @@ class ContextEngine
             ? CarbonImmutable::parse($input['now'], $timezone)->setTimezone($timezone)
             : CarbonImmutable::now($timezone);
 
+        /* "Tonight", asked during the day, is answered for the evening. */
+        if (! isset($input['now']) && ! empty($input['tonight'])) {
+            $evening = $now->setTimeFromTimeString((string) config('experience.date_night.default_start', '19:00'));
+            $now = $now->max($evening);
+        }
+
         $location = GeoPoint::fromArray($input) ?? $destination?->point();
         $precision = isset($input['lat'], $input['lng'])
             ? ($input['location_precision'] ?? 'precise')
