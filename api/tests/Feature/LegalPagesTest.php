@@ -69,7 +69,7 @@ class LegalPagesTest extends TestCase
     /** A plain HTML link is what Google can read. The SPA homepage is separate. */
     public function test_the_pages_link_to_the_app_store_listing(): void
     {
-        $listing = 'https://apps.apple.com/app/id6822037408';
+        $listing = config('experience.brand.app_store_url');
         $label = config('app.name').' on the App Store';
 
         foreach (['/legal/privacy', '/legal/terms', '/legal/delete-account'] as $path) {
@@ -151,7 +151,7 @@ class LegalPagesTest extends TestCase
             $this->assertFileExists($file);
             $html = File::get($file);
             $this->assertStringContainsString('<!doctype html>', $html);
-            $this->assertStringContainsString('https://apps.apple.com/app/id6822037408', $html);
+            $this->assertStringContainsString(config('experience.brand.app_store_url'), $html);
             $this->assertStringContainsString('on the App Store', $html);
         }
 
