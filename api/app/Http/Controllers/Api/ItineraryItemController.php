@@ -216,7 +216,7 @@ class ItineraryItemController extends ApiController
             /* The uuid rule takes either case, the column matches either, and the key is lowercase. */
             $experience = $experiences[strtolower($stop['experience_id'])] ?? null;
             if (in_array($experience?->place?->kind, $excluded, true)) {
-                $errors["stops.{$i}.experience_id"] = "{$experience->title} isn't a {$stop['role']} spot. Pull to refresh for a new plan.";
+                $errors["stops.{$i}.experience_id"] = "{$experience->title} can't be this evening's {$stop['role']}. Refresh the plan for a new one.";
             }
         }
 
