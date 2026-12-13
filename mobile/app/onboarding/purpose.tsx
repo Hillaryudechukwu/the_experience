@@ -24,6 +24,8 @@ export default function Purpose() {
   const draft = useOnboardingDraft();
   const [showAll, setShowAll] = useState(false);
 
+  const COUPLE_REASONS = new Set(['romantic', 'honeymoon', 'anniversary']);
+
   const options = showAll ? [...JOURNEY_REASONS, ...MORE_REASONS] : JOURNEY_REASONS;
 
   return (
@@ -49,7 +51,10 @@ export default function Purpose() {
                 key={reason.key}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
-                onPress={() => draft.set({ reason: reason.key })}
+                onPress={() => draft.set({
+                  reason: reason.key,
+                  ...(COUPLE_REASONS.has(reason.key) && draft.adults < 2 ? { adults: 2 } : {}),
+                })}
                 style={({ pressed }) => ({
                   width: '48%',
                   flexGrow: 1,

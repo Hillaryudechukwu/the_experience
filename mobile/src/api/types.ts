@@ -72,6 +72,7 @@ export type ExperienceDetail = {
       known: boolean;
       schedule: Record<string, unknown> | null;
       open_now: boolean | null;
+      always_open?: boolean;
       closes_at: string | null;
       freshness: Freshness;
     };

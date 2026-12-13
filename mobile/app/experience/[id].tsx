@@ -231,7 +231,7 @@ export default function ExperienceScreen() {
             <View style={{ padding: space.md, gap: space.md }}>
               <Row justify="space-between" align="center">
                 <StatusPill kind={status} />
-                {dynamic.opening_hours.closes_at && status !== 'closed' ? (
+                {dynamic.opening_hours.closes_at && !dynamic.opening_hours.always_open && status !== 'closed' ? (
                   <T variant="small" color={colors.text.secondary}>
                     Closes {clock(dynamic.opening_hours.closes_at)}
                   </T>
@@ -244,6 +244,7 @@ export default function ExperienceScreen() {
                 label="Price"
                 value={dynamic.price_from.is_free ? 'Free' : (dynamic.price_from.value?.formatted ?? 'Not verified')}
                 freshness={dynamic.price_from.freshness}
+                caption={dynamic.price_from.is_free && !dynamic.price_from.freshness.source ? 'Listed as free' : undefined}
                 icon="money"
               />
               <Fact
@@ -700,11 +701,13 @@ function Fact({
   value,
   freshness,
   icon,
+  caption,
 }: {
   label: string;
   value: string;
   freshness: Freshness;
   icon: IconName;
+  caption?: string;
 }) {
   const colors = useTheme();
 
@@ -720,7 +723,7 @@ function Fact({
         <T variant="bodyStrong">{value}</T>
       </Row>
       <T variant="caption" color={freshness.is_stale ? colors.status.warning : colors.text.tertiary} align="right">
-        {freshness.source ? `${freshness.label} · ${sourceLabel(freshness.source)}` : 'Not verified'}
+        {caption ?? (freshness.source ? `${freshness.label} · ${sourceLabel(freshness.source)}` : 'Not verified')}
       </T>
     </View>
   );

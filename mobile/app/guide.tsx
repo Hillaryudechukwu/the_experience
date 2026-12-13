@@ -3,7 +3,8 @@ import { KeyboardAvoidingView, Platform, Pressable, ScrollView, TextInput, View 
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { useAssistant } from '../src/api/hooks';
+import { useAssistant, useJourney } from '../src/api/hooks';
+import { useSession } from '../src/store/session';
 import { Icon } from '../src/components/Icon';
 import { Chip, Loading, Note, Row, T } from '../src/components/primitives';
 import { radius, space, useTheme } from '../src/theme';
@@ -28,6 +29,16 @@ const QUICK_ACTIONS = [
   'What should I skip?',
 ];
 
+/** What the guide actually checked, in words a traveller can read. */
+const TOOL_LABELS: Record<string, string> = {
+  recommend_experiences: 'places that fit',
+  get_weather: 'the forecast',
+  get_city_essentials: 'city basics',
+  get_experience: 'the place',
+  get_availability: 'ticket availability',
+  get_itinerary: 'your plan',
+};
+
 /**
  * AI WAYOA Guide (Figma: 49, 50).
  *
@@ -46,6 +57,11 @@ export default function Guide() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
   const assistant = useAssistant();
+  const session = useSession();
+  const { data: journey } = useJourney(session.journeyId);
+  const prompts = QUICK_ACTIONS.filter(
+    (prompt) => prompt !== 'Find something for the kids' || (journey?.children ?? 0) > 0,
+  );
 
   const send = async (text: string) => {
     const message = text.trim();
@@ -127,7 +143,7 @@ export default function Guide() {
                 Try
               </T>
               <Row gap={space.xs} wrap>
-                {QUICK_ACTIONS.map((action) => (
+                {prompts.map((action) => (
                   <Chip key={action} label={action} onPress={() => send(action)} tone="accent" />
                 ))}
               </Row>
@@ -178,7 +194,7 @@ export default function Guide() {
                   <Row gap={5}>
                     <Icon name="check" size={13} color={colors.text.tertiary} />
                     <T variant="caption" color={colors.text.tertiary}>
-                      Checked {bubble.tools.join(', ').replace(/_/g, ' ')}
+                      Checked {bubble.tools.map((tool) => TOOL_LABELS[tool] ?? tool.replace(/_/g, ' ')).join(', ')}
                     </T>
                   </Row>
                 ) : null}

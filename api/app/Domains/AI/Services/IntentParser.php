@@ -138,6 +138,18 @@ class IntentParser
             }
         }
 
+        if ($intent['mood'] !== null) {
+            $intent['echo'][] = 'something '.$intent['mood'];
+        }
+
+        /* "Tonight" is the evening they named, not whatever hour the question
+           was asked. Without this, "something romantic tonight" is answered
+           as one place worth their time right now. */
+        if ($this->mentions($text, ['tonight', 'this evening', 'later tonight'])) {
+            $intent['echo'][] = 'tonight';
+            $intent['filters']['best_time'] = $intent['filters']['best_time'] ?? 'evening';
+        }
+
         if ($this->mentions($text, ['walking distance', 'near me', 'nearby', 'close to me', 'around here'])) {
             $intent['filters']['radius_metres'] = 2000;
             $intent['echo'][] = 'within walking distance';

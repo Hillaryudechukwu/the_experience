@@ -53,6 +53,27 @@ class OpeningHoursTest extends TestCase
         $this->assertSame(60, $usable);
     }
 
+    public function test_around_the_clock_is_open_without_a_closing_time(): void
+    {
+        $hours = new OpeningHours(array_fill_keys(
+            ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+            [['00:00', '23:59']],
+        ));
+
+        $at = CarbonImmutable::parse('2026-12-14 11:18', 'Europe/Lisbon');
+
+        $this->assertTrue($hours->isAlwaysOpen());
+        $this->assertTrue($hours->isOpenAt($at));
+        $this->assertNull($hours->closesAt($at));
+    }
+
+    public function test_a_normal_closing_time_is_not_treated_as_always_open(): void
+    {
+        $hours = new OpeningHours(['mon' => [['09:00', '18:00']]]);
+
+        $this->assertFalse($hours->isAlwaysOpen());
+    }
+
     public function test_hours_that_run_past_midnight_are_handled(): void
     {
         $hours = new OpeningHours(['fri' => [['20:00', '02:00']]]);

@@ -70,8 +70,36 @@ final readonly class OpeningHours
         return false;
     }
 
+    /**
+     * Open around the clock, stored as 00:00–23:59 every day.
+     * That encoding is not a closing time of 23:59.
+     */
+    public function isAlwaysOpen(): bool
+    {
+        if (! $this->isKnown()) {
+            return false;
+        }
+
+        foreach (self::DAYS as $day) {
+            $ranges = $this->schedule[$day] ?? null;
+            if (! is_array($ranges) || count($ranges) !== 1) {
+                return false;
+            }
+            [$open, $close] = $ranges[0];
+            if ($open !== '00:00' || ! in_array($close, ['23:59', '24:00'], true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public function closesAt(CarbonImmutable $at): ?CarbonImmutable
     {
+        if ($this->isAlwaysOpen()) {
+            return null;
+        }
+
         foreach ($this->windowsOn($at->startOfDay()) as $window) {
             if ($at >= $window->start && $at < $window->end) {
                 return $window->end;
