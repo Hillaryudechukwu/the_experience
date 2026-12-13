@@ -6,7 +6,6 @@ namespace App\Http\Controllers\Api;
 
 use App\Domains\Analytics\Actions\RecordBehaviouralEvent;
 use App\Domains\Experiences\Models\Experience;
-use App\Domains\ExternalSources\Contracts\WeatherProvider;
 use App\Domains\Journeys\Models\JourneyAnchor;
 use App\Domains\Notifications\Services\NotificationEnqueuer;
 use App\Domains\Shared\ValueObjects\TimeWindow;
@@ -24,7 +23,6 @@ class ItineraryItemController extends ApiController
     public function __construct(
         private readonly RecordBehaviouralEvent $events,
         private readonly NotificationEnqueuer $notifications,
-        private readonly WeatherProvider $weather,
     ) {}
 
     public function store(Request $request, string $itinerary): JsonResponse
@@ -43,7 +41,7 @@ class ItineraryItemController extends ApiController
             $model,
             Experience::findOrFail($data['experience_id']),
             $data['date'],
-            $this->localStart($model, $data['starts_at']),
+            $this->localStart($model, $data['starts_at'], $data['date']),
             null,
             'You added this',
         );
@@ -95,8 +93,8 @@ class ItineraryItemController extends ApiController
                 $experience,
                 $day,
                 isset($data['starts_at'])
-                    ? $this->localStart($itinerary, $data['starts_at'])
-                    : $this->beforeSunset($itinerary, $day),
+                    ? $this->localStart($itinerary, $data['starts_at'], $day)
+                    : $this->laterStart($itinerary, $experience, $day),
                 null,
                 'You added this',
             );
@@ -213,31 +211,42 @@ class ItineraryItemController extends ApiController
         return response()->json(['status' => 'deleted']);
     }
 
-    /** A clock time with no offset is the destination's time, not UTC. */
-    private function localStart(Itinerary $itinerary, string $startsAt): CarbonImmutable
+    /**
+     * A clock time with no offset is the destination's time, not UTC. It has
+     * to be on the day the item is filed under, or it shows on the wrong day.
+     */
+    private function localStart(Itinerary $itinerary, string $startsAt, string $date): CarbonImmutable
     {
         $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
+        $starts = CarbonImmutable::parse($startsAt, $timezone);
 
-        return CarbonImmutable::parse($startsAt, $timezone);
+        abort_unless(
+            $starts->setTimezone($timezone)->toDateString() === CarbonImmutable::parse($date)->toDateString(),
+            422,
+            'The start time has to be on the day you chose.',
+        );
+
+        return $starts;
     }
 
-    /** 45 minutes before the forecast sunset on that day, or 18:00 without a forecast, as the planner does. */
-    private function beforeSunset(Itinerary $itinerary, string $day): CarbonImmutable
+    /**
+     * A place added without a time. A night-only place starts at 21:00; any
+     * other evening place 45 minutes before that day's sunset, or 18:00 where
+     * the sun does not set, as the planner does.
+     */
+    private function laterStart(Itinerary $itinerary, Experience $experience, string $day): CarbonImmutable
     {
         $destination = $itinerary->trip->journey->destination;
-        $timezone = $destination->timezone ?? 'UTC';
-        $date = CarbonImmutable::parse($day, $timezone);
+        $date = CarbonImmutable::parse($day, $destination->timezone ?? 'UTC');
 
-        try {
-            $sunset = $this->weather->forecast($destination->point(), CarbonImmutable::now($timezone))->sunset;
-        } catch (\Throwable) {
-            $sunset = null;
+        $best = array_values(array_filter((array) $experience->best_time_of_day, 'is_string'));
+        if ($best !== [] && array_diff($best, ['night']) === []) {
+            return $date->setTime(21, 0);
         }
 
-        /* The forecast's clock is already local time, whatever zone it was parsed in. */
-        return $sunset !== null
-            ? $date->setTime((int) $sunset->format('G'), (int) $sunset->format('i'))->subMinutes(45)
-            : $date->setTime(18, 0);
+        $sunset = $destination->sunsetOn($date);
+
+        return $sunset !== null ? $sunset->subMinutes(45) : $date->setTime(18, 0);
     }
 
     /** Without an end, the item runs for the experience's usual length. */
@@ -259,12 +268,13 @@ class ItineraryItemController extends ApiController
             ['summary' => 'Added by you'],
         );
 
+        /* Saved without an offset, so a local time must be turned into UTC first. */
         $item = $day->items()->create([
             'kind' => 'experience',
             'experience_id' => $experience->id,
             'title' => $experience->title,
-            'starts_at' => $starts,
-            'ends_at' => $ends,
+            'starts_at' => $starts->utc(),
+            'ends_at' => $ends->utc(),
             'reason' => $reason,
             'sort' => $day->items()->count(),
         ]);

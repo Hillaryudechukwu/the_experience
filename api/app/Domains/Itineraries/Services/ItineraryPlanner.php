@@ -147,8 +147,10 @@ class ItineraryPlanner
         /* A viewpoint that is only worth it at sunset must not be spent at
            11:00 just because the morning slot is filled first. One place is
            held until that hour, and the rest of the day is planned around it. */
-        $notBefore = $this->laterNotBefore($date, $this->sunsetOn($date, $timezone, $baseContext));
+        $notBefore = $this->laterNotBefore($date, $journey->destination->sunsetOn($date));
         $holding = $this->hasLaterOnly($pool) && $this->windowReaches($windows, $notBefore);
+        /* The last slot is kept for that place, until it turns out not to fit. */
+        $reserveLast = $holding;
 
         $budgetRemaining = $journey->daily_budget_minor;
         $usedCategories = [];
@@ -159,7 +161,7 @@ class ItineraryPlanner
             $position = $this->startingPointFor($window, $anchors, $journey);
 
             while ($plan->experienceCount() < $maxItems) {
-                $onlyLater = $holding && $plan->experienceCount() >= $maxItems - 1;
+                $onlyLater = $holding && $reserveLast && $plan->experienceCount() >= $maxItems - 1;
                 $beforeHold = $cursor;
                 if ($onlyLater && $cursor < $notBefore) {
                     if ($notBefore >= $window->end) {
@@ -187,9 +189,10 @@ class ItineraryPlanner
 
                 if ($best === null) {
                     /* The held place cannot be scheduled after all: give the
-                       slot back to the rest of the day rather than leave it empty. */
+                       slot back to the rest of the day rather than leave it
+                       empty. The place itself still may not take a morning slot. */
                     if ($onlyLater) {
-                        $holding = false;
+                        $reserveLast = false;
                         $cursor = $beforeHold;
                         continue;
                     }
@@ -279,7 +282,7 @@ class ItineraryPlanner
                 continue;
             }
             /* Still morning: leave the sunset place in the pool for its hour. */
-            if ($laterNotBefore !== null && $laterOnly && $remaining->start < $laterNotBefore) {
+            if ($laterNotBefore !== null && $laterOnly && $remaining->start < $this->notBeforeFor($candidate, $laterNotBefore)) {
                 continue;
             }
 
@@ -375,22 +378,18 @@ class ItineraryPlanner
         return false;
     }
 
-    /**
-     * Clock time of the forecast sunset, on the day being planned, in the
-     * destination's timezone. The forecast's clock is already local time
-     * (it is requested with timezone=auto), whatever zone it was parsed in.
-     */
-    private function sunsetOn(CarbonImmutable $date, string $timezone, ScoringContext $context): ?CarbonImmutable
+    /** A night-only place waits for 21:00, not for sunset, which can be daylight-late in summer. */
+    private function notBeforeFor(ExperienceCandidate $candidate, CarbonImmutable $notBefore): CarbonImmutable
     {
-        $sunset = $context->weather?->sunset;
-        if ($sunset === null) {
-            return null;
+        $best = array_values(array_filter((array) $candidate->experience->best_time_of_day, 'is_string'));
+        if ($best !== [] && array_diff($best, ['night']) === []) {
+            return $notBefore->max($notBefore->setTime(21, 0));
         }
 
-        return $date->setTimezone($timezone)->setTime((int) $sunset->format('G'), (int) $sunset->format('i'));
+        return $notBefore;
     }
 
-    /** When a sunset place may start: 45 minutes before sunset, or 18:00 when there is no forecast. */
+    /** When a sunset place may start: 45 minutes before sunset, or 18:00 where the sun does not set. */
     private function laterNotBefore(CarbonImmutable $date, ?CarbonImmutable $sunset): CarbonImmutable
     {
         return $sunset !== null ? $sunset->subMinutes(45) : $date->setTime(18, 0);

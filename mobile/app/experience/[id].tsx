@@ -60,12 +60,12 @@ export default function ExperienceScreen() {
   const insets = useSafeAreaInsets();
 
   const session = useSession();
-  const { data: journey } = useJourney(session.journeyId);
+  const { data: journey, isLoading: journeyIsLoading, refetch: refetchJourney } = useJourney(session.journeyId);
   const createTrip = useCreateTrip();
   const addToDay = useAddTripItem();
   const adding = createTrip.isPending || addToDay.isPending;
   /* Without the stay's dates the day would be guessed, so wait for them. */
-  const journeyLoading = !!session.journeyId && !journey;
+  const journeyLoading = !!session.journeyId && journeyIsLoading;
 
   const { data, isLoading, isError, error } = useExperience(id!);
   const toggleSave = useToggleSave(id!);
@@ -131,6 +131,12 @@ export default function ExperienceScreen() {
   /* Adaptive CTA (Figma: 20) — what this place actually needs next. */
   const addThisToTheDay = async () => {
     if (adding || journeyLoading) return;
+    if (session.journeyId && !journey) {
+      /* The trip did not load (a 404 clears it from the session on its own). */
+      void refetchJourney();
+      showAlert('Your trip did not load', 'Check your connection and try again.');
+      return;
+    }
 
     const timezone = journey?.destination.timezone ?? session.destinationTimezone ?? 'UTC';
     const date = dayForStay(journey?.starts_on, journey?.ends_on, timezone);

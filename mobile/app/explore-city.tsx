@@ -218,6 +218,8 @@ export default function ExploreCity() {
       await activate.mutateAsync(data.candidate.candidate_token);
       await explore.refetch();
     } catch (cause) {
+      /* A 429 already has its own alert from the hook; saying it twice is noise. */
+      if (cause instanceof ApiError && cause.status === 429) return;
       const message = cause instanceof Error ? cause.message : 'Could not prepare that city.';
       setPrepareNote(message);
       if (cause instanceof ApiError && cause.status === 402) {
