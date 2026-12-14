@@ -176,6 +176,14 @@ class ExperiencePresenter
     {
         $relationships = ExperienceRelationship::with('to.place')
             ->where('from_experience_id', $experience->id)
+            /* Skip a "near" edge that a "walkable_to" edge repeats, before the
+               limit, so the duplicate does not take a slot. */
+            ->whereNot(fn ($query) => $query->where('type', 'near')->whereIn(
+                'to_experience_id',
+                ExperienceRelationship::query()->select('to_experience_id')
+                    ->where('from_experience_id', $experience->id)
+                    ->where('type', 'walkable_to'),
+            ))
             ->orderByDesc('weight')
             ->limit(24)
             ->get();
@@ -192,22 +200,6 @@ class ExperiencePresenter
                 'weight' => $relationship->weight,
                 'note' => $relationship->note,
             ];
-        }
-
-        /* A short walk is also "near", and the graph stores both. The walk
-           is the one worth showing. A different kind of link, such as a
-           cheaper alternative, stays. */
-        $walkable = array_column($grouped['walkable_to'] ?? [], 'id');
-
-        if ($walkable !== [] && isset($grouped['near'])) {
-            $grouped['near'] = array_values(array_filter(
-                $grouped['near'],
-                fn (array $item): bool => ! in_array($item['id'], $walkable, true),
-            ));
-
-            if ($grouped['near'] === []) {
-                unset($grouped['near']);
-            }
         }
 
         return $grouped;

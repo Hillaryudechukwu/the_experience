@@ -53,6 +53,16 @@ export default function Destination() {
   const retryImport = useRetryDestinationImport();
   const viewedCandidates = useRef(new Set<string>());
 
+  /* A queue that clears in a moment is normal. Only warn once it has sat. */
+  const [queuedLong, setQueuedLong] = useState(false);
+  const queued = importProgress.data?.status === 'queued';
+  useEffect(() => {
+    setQueuedLong(false);
+    if (!queued) return;
+    const timer = setTimeout(() => setQueuedLong(true), 15000);
+    return () => clearTimeout(timer);
+  }, [queued, session.destinationImportId]);
+
   /* Debounced for the same reason as the search screen: this list already
      updates as you type, but without a pause it issues a request per
      keystroke, and "London" is six. */
@@ -353,7 +363,7 @@ export default function Destination() {
                   </T>
                 </View>
               </Row>
-              {importProgress.data.status === 'queued' ? (
+              {importProgress.data.status === 'queued' && queuedLong ? (
                 <Note>
                   Still waiting to start. If this does not move on, pick a city we already cover.
                 </Note>
@@ -417,7 +427,7 @@ export default function Destination() {
           </Card>
         ))}
 
-        {!isLoading && query.trim().length >= 3 && destinations.length > 0 && !worldwide && !destinations.some((destination) => destination.name.trim().toLowerCase() === query.trim().toLowerCase()) ? (
+        {!isLoading && query.trim().length >= 3 && destinations.length > 0 && !worldwide ? (
           <Button
             label="Search worldwide for another city with this name"
             tone="secondary"

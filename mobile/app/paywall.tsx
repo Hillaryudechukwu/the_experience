@@ -243,24 +243,19 @@ export default function Paywall() {
         </Gutter>
       ) : null}
 
-      {/* A signed-in paywall still needs a way out. Stores reject one that
-          traps an account with no path to delete it. A guest has no account
-          here; deletion lives on their profile. */}
-      {signedIn ? (
-        <Gutter style={{ marginTop: space.md, marginBottom: space.xxl }}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => router.push('/account/delete')}
-            style={{ padding: space.sm, borderRadius: radius.control, alignSelf: 'flex-start' }}
-          >
-            <T variant="small" color={colors.text.tertiary}>
-              Delete your account
-            </T>
-          </Pressable>
-        </Gutter>
-      ) : (
-        <View style={{ height: space.xxl }} />
-      )}
+      {/* The way out stays open. A paywall is a hard stop with no route to the
+          profile, so a guest needs it too: deletion erases their history. */}
+      <Gutter style={{ marginTop: signedIn ? space.md : space.xl, marginBottom: space.xxl }}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push('/account/delete')}
+          style={{ padding: space.sm, borderRadius: radius.control, alignSelf: 'flex-start' }}
+        >
+          <T variant="small" color={colors.text.tertiary}>
+            {signedIn ? 'Delete your account' : 'Delete what this device has stored'}
+          </T>
+        </Pressable>
+      </Gutter>
     </Screen>
   );
 }

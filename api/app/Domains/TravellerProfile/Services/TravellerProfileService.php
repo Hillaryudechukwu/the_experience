@@ -42,6 +42,8 @@ class TravellerProfileService
             $profile->stated_preferences = array_values(array_unique(array_merge(
                 $profile->stated_preferences ?? [],
                 array_keys($incoming),
+                /* A budget is shown in a currency, so setting one states it. */
+                array_key_exists('daily_experience_budget_minor', $incoming) ? ['currency'] : [],
             )));
             $profile->save();
 
