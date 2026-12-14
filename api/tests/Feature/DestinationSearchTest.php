@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Domains\Destinations\Models\Destination;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
@@ -38,6 +39,24 @@ class DestinationSearchTest extends TestCase
     public function test_a_city_still_finds_itself(): void
     {
         $this->assertSame(['London'], $this->covered('London'));
+    }
+
+    public function test_browsing_leads_with_cities_that_have_places(): void
+    {
+        Destination::create([
+            'slug' => 'aaa-thin',
+            'name' => 'Aaa Thin',
+            'country' => 'Nowhere',
+            'country_code' => 'XX',
+            'timezone' => 'UTC',
+            'lat' => 0,
+            'lng' => 0,
+            'currency' => 'GBP',
+        ]);
+
+        $names = array_column($this->getJson('/api/destinations')->assertOk()->json('data'), 'name');
+
+        $this->assertNotSame('Aaa Thin', $names[0]);
     }
 
     /**

@@ -176,6 +176,14 @@ class ExperiencePresenter
     {
         $relationships = ExperienceRelationship::with('to.place')
             ->where('from_experience_id', $experience->id)
+            /* Skip a "near" edge that a "walkable_to" edge repeats, before the
+               limit, so the duplicate does not take a slot. */
+            ->whereNot(fn ($query) => $query->where('type', 'near')->whereIn(
+                'to_experience_id',
+                ExperienceRelationship::query()->select('to_experience_id')
+                    ->where('from_experience_id', $experience->id)
+                    ->where('type', 'walkable_to'),
+            ))
             ->orderByDesc('weight')
             ->limit(24)
             ->get();

@@ -85,7 +85,7 @@ export default function VerifyEmail() {
         <T variant="body" color={colors.text.secondary}>
           {verified
             ? 'Thanks — this address is confirmed. Password resets and subscription receipts can reach you here.'
-            : 'We sent a confirmation link to the address you registered with. Open it on this phone, or tap resend if it has not arrived.'}
+            : 'We sent a confirmation link to the address you registered with. Open it on this device, or tap resend if it has not arrived.'}
         </T>
 
         {resent && !verified ? (

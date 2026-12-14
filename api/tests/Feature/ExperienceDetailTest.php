@@ -83,6 +83,34 @@ class ExperienceDetailTest extends TestCase
         $this->assertSame('Maltby Street Market', $related['cheaper_alternative'][0]['title']);
     }
 
+    public function test_lisbon_has_a_bar_a_short_walk_from_dinner(): void
+    {
+        $bar = Experience::where('slug', 'lisbon-pensao-amor')->firstOrFail();
+        $dinner = Experience::where('slug', 'lisbon-time-out-market')->firstOrFail();
+
+        $this->assertTrue($bar->categories()->where('key', 'nightlife')->exists());
+        $this->assertFalse($bar->is_free);
+        $this->assertLessThan(800, $bar->place->point()->distanceTo($dinner->place->point()));
+    }
+
+    public function test_a_place_that_is_both_near_and_a_short_walk_is_listed_once(): void
+    {
+        $viewpoint = Experience::where('slug', 'lisbon-senhora-do-monte')->firstOrFail();
+        $castle = Experience::where('slug', 'lisbon-sao-jorge')->firstOrFail();
+        $related = $this->getJson("/api/experiences/{$viewpoint->id}")->json('data.related');
+
+        $ids = [];
+        foreach ($related as $items) {
+            foreach ($items as $item) {
+                $ids[] = $item['id'];
+            }
+        }
+
+        $this->assertSame($ids, array_values(array_unique($ids)));
+        $this->assertContains($castle->id, array_column($related['walkable_to'] ?? [], 'id'));
+        $this->assertNotContains($castle->id, array_column($related['near'] ?? [], 'id'));
+    }
+
     public function test_the_detail_page_states_where_its_content_came_from(): void
     {
         $experience = Experience::where('slug', 'london-borough-market')->firstOrFail();

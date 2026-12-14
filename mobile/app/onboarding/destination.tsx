@@ -53,6 +53,16 @@ export default function Destination() {
   const retryImport = useRetryDestinationImport();
   const viewedCandidates = useRef(new Set<string>());
 
+  /* A queue that clears in a moment is normal. Only warn once it has sat. */
+  const [queuedLong, setQueuedLong] = useState(false);
+  const queued = importProgress.data?.status === 'queued';
+  useEffect(() => {
+    setQueuedLong(false);
+    if (!queued) return;
+    const timer = setTimeout(() => setQueuedLong(true), 15000);
+    return () => clearTimeout(timer);
+  }, [queued, session.destinationImportId]);
+
   /* Debounced for the same reason as the search screen: this list already
      updates as you type, but without a pause it issues a request per
      keystroke, and "London" is six. */
@@ -353,6 +363,11 @@ export default function Destination() {
                   </T>
                 </View>
               </Row>
+              {importProgress.data.status === 'queued' && queuedLong ? (
+                <Note>
+                  Still waiting to start. If this does not move on, pick a city we already cover.
+                </Note>
+              ) : null}
               {importProgress.data.status === 'failed' ? (
                 <View style={{ gap: space.sm }}>
                   {importProgress.data.retryable ? (
@@ -497,7 +512,7 @@ export default function Destination() {
 
             <Note>
               {elsewhere.length > 0
-                ? `Choose a city and ${BRAND.name} will prepare grounded recommendations from live place data. You can leave this screen while it works.`
+                ? `Choose a city and ${BRAND.name} will prepare recommendations from live place data. Stay here until it finishes, or pick a city we already cover.`
                 : `We could not find ${query.trim()} at all. Check the spelling, or pick one of these.`}
             </Note>
 

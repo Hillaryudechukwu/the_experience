@@ -55,7 +55,7 @@ export default function Login() {
         <WayoaLogo variant="full" size="md" />
         <T variant="displayL">Sign in</T>
         <T variant="body" color={colors.text.secondary}>
-          Pick up the trip you left on another device. Guest work on this phone is adopted when you sign in.
+          Pick up the trip you left on another device. Guest work on this device is adopted when you sign in.
         </T>
 
         <Field

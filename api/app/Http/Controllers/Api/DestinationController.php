@@ -13,6 +13,7 @@ use App\Domains\Destinations\Models\DestinationImport;
 use App\Domains\Destinations\Services\DestinationActivationGate;
 use App\Domains\Destinations\Services\DestinationCandidateToken;
 use App\Domains\Destinations\ValueObjects\DestinationCandidate;
+use App\Domains\Experiences\Models\Experience;
 use App\Domains\ExternalSources\Providers\NominatimGeocoder;
 use App\Domains\Places\Support\ImageUrl;
 use App\Domains\Shared\ValueObjects\Actor;
@@ -66,7 +67,19 @@ class DestinationController extends ApiController
             });
         }
 
-        $destinations = $query->orderBy('name')->limit(40)->get();
+        /* A search stays alphabetical so "Japan" still reads Kyoto, Osaka, Tokyo.
+           Browsing the whole list leads with cities that actually have places,
+           so a one-venue import does not sit beside Lisbon. */
+        if ($term) {
+            $destinations = $query->orderBy('name')->limit(40)->get();
+        } else {
+            $published = Experience::query()
+                ->selectRaw('count(*)')
+                ->whereColumn('experiences.destination_id', 'destinations.id')
+                ->where('status', 'published');
+
+            $destinations = $query->orderByDesc($published)->orderBy('name')->limit(40)->get();
+        }
 
         /* When the traveller shares a location, put the nearest city first. */
         if ($request->filled(['lat', 'lng'])) {

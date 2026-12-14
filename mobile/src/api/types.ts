@@ -457,12 +457,12 @@ export type TravellerProfile = {
   id: string;
   display_name: string | null;
   travel_pace: 'slow' | 'moderate' | 'fast';
-  walking_tolerance: 'low' | 'medium' | 'high';
+  walking_tolerance: 'low' | 'medium' | 'high' | null;
   budget_level: string;
   daily_experience_budget: Money | null;
-  currency: string;
+  currency: string | null;
   iconic_vs_local: number;
-  food_adventurousness: number;
+  food_adventurousness: number | null;
   accessibility: Record<string, unknown>;
   interests: { interest: string; weight: number; source: string }[];
   is_guest: boolean;

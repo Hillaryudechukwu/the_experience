@@ -33,11 +33,19 @@ class TravellerProfileService
         $profile = $this->forActor($actor);
 
         return DB::transaction(function () use ($profile, $data) {
-            $profile->fill(array_intersect_key($data, array_flip([
+            $incoming = array_intersect_key($data, array_flip([
                 'display_name', 'travel_pace', 'walking_tolerance', 'budget_level',
                 'daily_experience_budget_minor', 'currency', 'iconic_vs_local',
                 'food_adventurousness', 'prefers_private_tours', 'accessibility', 'languages',
-            ])))->save();
+            ]));
+            $profile->fill($incoming);
+            $profile->stated_preferences = array_values(array_unique(array_merge(
+                $profile->stated_preferences ?? [],
+                array_keys($incoming),
+                /* A budget is shown in a currency, so setting one states it. */
+                array_key_exists('daily_experience_budget_minor', $incoming) ? ['currency'] : [],
+            )));
+            $profile->save();
 
             foreach ($data['interests'] ?? [] as $interest => $weight) {
                 if (! in_array($interest, config('experience.interests'), true)) {
@@ -129,12 +137,12 @@ class TravellerProfileService
             'id' => $profile->id,
             'display_name' => $profile->display_name,
             'travel_pace' => $profile->travel_pace,
-            'walking_tolerance' => $profile->walking_tolerance,
+            'walking_tolerance' => $this->chosen($profile, 'walking_tolerance', $profile->walking_tolerance),
             'budget_level' => $profile->budget_level,
             'daily_experience_budget' => Money::of($profile->daily_experience_budget_minor, $profile->currency)?->toArray(),
-            'currency' => $profile->currency,
+            'currency' => $this->chosen($profile, 'currency', $profile->currency),
             'iconic_vs_local' => $profile->iconic_vs_local,
-            'food_adventurousness' => $profile->food_adventurousness,
+            'food_adventurousness' => $this->chosen($profile, 'food_adventurousness', $profile->food_adventurousness),
             'prefers_private_tours' => $profile->prefers_private_tours,
             'accessibility' => $profile->accessibility,
             'languages' => $profile->languages,
@@ -218,6 +226,25 @@ class TravellerProfileService
         }
 
         return User::query()->whereKey($profile->user_id)->whereNotNull('password')->exists();
+    }
+
+    /**
+     * Columns the database fills in before anyone is asked.
+     *
+     * Scoring still reads the stored fallback. The profile the traveller sees
+     * stays empty until they actually choose.
+     *
+     * @var list<string>
+     */
+    private const UNASKED = ['walking_tolerance', 'currency', 'food_adventurousness'];
+
+    private function chosen(TravellerProfile $profile, string $key, mixed $value): mixed
+    {
+        if (! in_array($key, self::UNASKED, true)) {
+            return $value;
+        }
+
+        return in_array($key, $profile->stated_preferences ?? [], true) ? $value : null;
     }
 
     /** Spec s2.3 — the consumer-facing summary of the profile. */

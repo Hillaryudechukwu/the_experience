@@ -20,6 +20,7 @@ class TravellerProfile extends Model
         return [
             'accessibility' => 'array',
             'languages' => 'array',
+            'stated_preferences' => 'array',
             'recomputed_at' => 'immutable_datetime',
             'prefers_private_tours' => 'boolean',
         ];
