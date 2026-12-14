@@ -182,6 +182,60 @@ class NotificationEnqueuer
      */
     public function dateNightPlanned(Actor $actor, Itinerary $itinerary, array $stops, string $timezone): ?NotificationOutbox
     {
+        $reminder = $this->dateNightReminder($stops, $timezone);
+        if ($reminder === null) {
+            return null;
+        }
+
+        return $this->enqueue(
+            $actor,
+            'date_night_reminder',
+            'date_night_reminder:'.$reminder['first']->id,
+            'Date night tonight',
+            $reminder['body'],
+            [
+                'trip_id' => $itinerary->trip_id,
+                'itinerary_id' => $itinerary->id,
+                'starts_at' => $reminder['starts_at']->toIso8601String(),
+                'item_ids' => array_values(array_map(fn (ItineraryItem $item) => $item->id, $stops)),
+            ],
+            $reminder['remind_at'],
+        );
+    }
+
+    /**
+     * Work a queued reminder out again from its stops as they are saved now,
+     * after their times were corrected. Stop roles are not stored, so the
+     * text names only the first stop. If the usual moment has passed but the
+     * evening has not begun, it goes now; once the evening has begun, it is cancelled.
+     */
+    public function rescheduleDateNightReminder(NotificationOutbox $row, string $timezone): void
+    {
+        $stops = ItineraryItem::query()->whereIn('id', $row->payload['item_ids'] ?? [])->get()->all();
+        $reminder = $this->dateNightReminder($stops, $timezone, sendLate: true);
+
+        if ($reminder === null) {
+            $row->update(['status' => 'cancelled']);
+
+            return;
+        }
+
+        $row->update([
+            'body' => $reminder['body'],
+            'scheduled_for' => $reminder['remind_at']->utc(),
+            'payload' => array_merge($row->payload ?? [], ['starts_at' => $reminder['starts_at']->toIso8601String()]),
+        ]);
+    }
+
+    /**
+     * When to remind and what to say, or null when there is nothing to
+     * remind about or the moment has passed.
+     *
+     * @param  array<array-key, ItineraryItem>  $stops  keyed by role where known
+     * @return array{first: ItineraryItem, starts_at: CarbonImmutable, remind_at: CarbonImmutable, body: string}|null
+     */
+    private function dateNightReminder(array $stops, string $timezone, bool $sendLate = false): ?array
+    {
         /* The earliest stop, not the first one handed over. */
         $first = collect($stops)->sortBy(fn (ItineraryItem $item) => $item->starts_at->getTimestamp())->first();
         if (! $first instanceof ItineraryItem) {
@@ -194,7 +248,10 @@ class NotificationEnqueuer
         $remindAt = $afternoon->lessThan($twoHoursBefore) ? $afternoon : $twoHoursBefore;
 
         if (! $remindAt->greaterThan(CarbonImmutable::now())) {
-            return null;
+            if (! $sendLate || ! $startsAt->greaterThan(CarbonImmutable::now())) {
+                return null;
+            }
+            $remindAt = CarbonImmutable::now($timezone);
         }
 
         $dinner = $stops['dinner'] ?? null;
@@ -208,20 +265,7 @@ class NotificationEnqueuer
                 $dinner->starts_at->setTimezone($timezone)->format('H:i'),
             );
 
-        return $this->enqueue(
-            $actor,
-            'date_night_reminder',
-            'date_night_reminder:'.$first->id,
-            'Date night tonight',
-            $body,
-            [
-                'trip_id' => $itinerary->trip_id,
-                'itinerary_id' => $itinerary->id,
-                'starts_at' => $startsAt->toIso8601String(),
-                'item_ids' => array_values(array_map(fn (ItineraryItem $item) => $item->id, $stops)),
-            ],
-            $remindAt,
-        );
+        return ['first' => $first, 'starts_at' => $startsAt, 'remind_at' => $remindAt, 'body' => $body];
     }
 
     /**

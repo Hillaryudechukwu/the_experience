@@ -18,12 +18,16 @@ class ItineraryItem extends Model
 
     protected $guarded = [];
 
+    /** Every writer converts to UTC first; rows from before that are fixed by itineraries:times-to-utc. */
+    protected $attributes = ['times_in_utc' => true];
+
     protected function casts(): array
     {
         return [
             'starts_at' => 'immutable_datetime',
             'ends_at' => 'immutable_datetime',
             'locked' => 'boolean',
+            'times_in_utc' => 'boolean',
         ];
     }
 

@@ -11,6 +11,7 @@ use App\Domains\Notifications\Services\NotificationEnqueuer;
 use App\Domains\Shared\ValueObjects\TimeWindow;
 use App\Domains\Trips\Models\Itinerary;
 use App\Domains\Trips\Models\ItineraryItem;
+use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -33,7 +34,7 @@ class ItineraryItemController extends ApiController
             'starts_at' => ['required', 'date'],
         ]);
 
-        $model = Itinerary::with('trip.journey.anchors', 'days')->findOrFail($itinerary);
+        $model = Itinerary::with('trip.journey.destination', 'trip.journey.anchors', 'days')->findOrFail($itinerary);
         $this->assertOwned($request, $model);
 
         $item = $this->add(
@@ -41,10 +42,64 @@ class ItineraryItemController extends ApiController
             $model,
             Experience::findOrFail($data['experience_id']),
             $data['date'],
-            CarbonImmutable::parse($data['starts_at']),
+            $this->localStart($model, $data['starts_at'], $data['date']),
             null,
             'You added this',
         );
+
+        return response()->json(['data' => $this->present($item)], 201);
+    }
+
+    /**
+     * Add one place to the trip, creating the plan first if there is not one
+     * yet. "Add to my day" has to land on the day, not on an empty screen.
+     */
+    public function storeOnTrip(Request $request, string $trip): JsonResponse
+    {
+        $data = $request->validate([
+            'experience_id' => ['required', 'uuid', 'exists:experiences,id'],
+            'date' => ['required', 'date'],
+            /* Left out for a sunset place: the server knows when the sun sets. */
+            'starts_at' => ['nullable', 'date'],
+        ]);
+
+        $model = Trip::with('journey.destination', 'journey.anchors')->ownedBy($this->actor($request))->findOrFail($trip);
+        $journey = $model->journey;
+        $day = CarbonImmutable::parse($data['date'])->toDateString();
+        abort_if(
+            ($journey->starts_on !== null && $day < $journey->starts_on->toDateString())
+                || ($journey->ends_on !== null && $day > $journey->ends_on->toDateString()),
+            422,
+            'That day is not part of this trip.',
+        );
+        $experience = Experience::findOrFail($data['experience_id']);
+
+        /* Two taps at once must not each create a "current" plan, so the trip row is locked first. */
+        $item = DB::transaction(function () use ($request, $model, $experience, $data, $day) {
+            Trip::query()->whereKey($model->getKey())->lockForUpdate()->first();
+
+            $itinerary = $model->currentItinerary() ?? $model->itineraries()->create([
+                'version' => ((int) $model->itineraries()->max('version')) + 1,
+                'generated_at' => CarbonImmutable::now(),
+                'engine_version' => config('experience.itinerary.engine_version'),
+                'objective_value' => 0,
+                'diagnostics' => ['source' => 'added'],
+                'is_current' => true,
+            ]);
+            $itinerary->setRelation('trip', $model);
+
+            return $this->add(
+                $request,
+                $itinerary,
+                $experience,
+                $day,
+                isset($data['starts_at'])
+                    ? $this->localStart($itinerary, $data['starts_at'], $day)
+                    : $this->laterStart($itinerary, $experience, $day),
+                null,
+                'You added this',
+            );
+        });
 
         return response()->json(['data' => $this->present($item)], 201);
     }
@@ -113,7 +168,7 @@ class ItineraryItemController extends ApiController
 
     public function update(Request $request, string $item): JsonResponse
     {
-        $model = ItineraryItem::with('day.itinerary.trip.journey.anchors')->findOrFail($item);
+        $model = ItineraryItem::with('day.itinerary.trip.journey.anchors', 'day.itinerary.trip.journey.destination')->findOrFail($item);
         $this->assertOwned($request, $model->day->itinerary);
 
         $data = $request->validate([
@@ -128,12 +183,17 @@ class ItineraryItemController extends ApiController
             ], 422);
         }
 
-        $starts = isset($data['starts_at']) ? CarbonImmutable::parse($data['starts_at']) : CarbonImmutable::parse($model->starts_at);
-        $ends = isset($data['ends_at']) ? CarbonImmutable::parse($data['ends_at']) : CarbonImmutable::parse($model->ends_at);
+        /* As when adding: a time with no offset is the city's, and stays on the item's day. */
+        $itinerary = $model->day->itinerary;
+        $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
+        $starts = isset($data['starts_at'])
+            ? $this->localStart($itinerary, $data['starts_at'], $model->day->date->toDateString())
+            : CarbonImmutable::parse($model->starts_at);
+        $ends = isset($data['ends_at']) ? CarbonImmutable::parse($data['ends_at'], $timezone) : CarbonImmutable::parse($model->ends_at);
 
         $this->assertNoAnchorClash($model->day->itinerary, new TimeWindow($starts, $ends));
 
-        $model->update(array_merge($data, ['starts_at' => $starts, 'ends_at' => $ends]));
+        $model->update(array_merge($data, ['starts_at' => $starts->utc(), 'ends_at' => $ends->utc(), 'times_in_utc' => true]));
 
         return response()->json(['data' => $this->present($model->fresh())]);
     }
@@ -158,6 +218,44 @@ class ItineraryItemController extends ApiController
         return response()->json(['status' => 'deleted']);
     }
 
+    /**
+     * A clock time with no offset is the destination's time, not UTC. It has
+     * to be on the day the item is filed under, or it shows on the wrong day.
+     */
+    private function localStart(Itinerary $itinerary, string $startsAt, string $date): CarbonImmutable
+    {
+        $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
+        $starts = CarbonImmutable::parse($startsAt, $timezone);
+
+        abort_unless(
+            $starts->setTimezone($timezone)->toDateString() === CarbonImmutable::parse($date)->toDateString(),
+            422,
+            'The start time has to be on the day you chose.',
+        );
+
+        return $starts;
+    }
+
+    /**
+     * A place added without a time. A night-only place starts at 21:00; any
+     * other evening place 45 minutes before that day's sunset, or 18:00 where
+     * the sun does not set, as the planner does.
+     */
+    private function laterStart(Itinerary $itinerary, Experience $experience, string $day): CarbonImmutable
+    {
+        $destination = $itinerary->trip->journey->destination;
+        $date = CarbonImmutable::parse($day, $destination->timezone ?? 'UTC');
+
+        $best = array_values(array_filter((array) $experience->best_time_of_day, 'is_string'));
+        if ($best !== [] && array_diff($best, ['night']) === []) {
+            return $date->setTime(21, 0);
+        }
+
+        $sunset = $destination->sunsetOn($date);
+
+        return $sunset !== null ? $sunset->subMinutes(45) : $date->setTime(18, 0);
+    }
+
     /** Without an end, the item runs for the experience's usual length. */
     private function add(
         Request $request,
@@ -177,12 +275,13 @@ class ItineraryItemController extends ApiController
             ['summary' => 'Added by you'],
         );
 
+        /* Saved without an offset, so a local time must be turned into UTC first. */
         $item = $day->items()->create([
             'kind' => 'experience',
             'experience_id' => $experience->id,
             'title' => $experience->title,
-            'starts_at' => $starts,
-            'ends_at' => $ends,
+            'starts_at' => $starts->utc(),
+            'ends_at' => $ends->utc(),
             'reason' => $reason,
             'sort' => $day->items()->count(),
         ]);
@@ -242,8 +341,9 @@ class ItineraryItemController extends ApiController
         $existing = ItineraryItem::query()
             ->whereIn('itinerary_day_id', $itinerary->days()->select('id'))
             ->where('kind', '!=', 'anchor')
-            ->where('starts_at', '<', end($windows)->end)
-            ->where('ends_at', '>', $windows[0]->start)
+            /* Rows are saved in UTC; a bound local time would be compared as its clock time. */
+            ->where('starts_at', '<', end($windows)->end->utc())
+            ->where('ends_at', '>', $windows[0]->start->utc())
             ->orderBy('starts_at')
             ->get();
 

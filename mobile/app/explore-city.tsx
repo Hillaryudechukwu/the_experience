@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Linking, Platform, Pressable, RefreshControl, ScrollView, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
+import { ApiError } from '../src/api/client';
 import { recordEvents, useActivateDestination, useExploreCity } from '../src/api/hooks';
 import type { ExperienceCard, ExploreRange, LiveEvent } from '../src/api/types';
 import { ExperienceCardView } from '../src/components/ExperienceCard';
@@ -58,6 +59,7 @@ export default function ExploreCity() {
   const [locating, setLocating] = useState<Locating>('checking');
   const [position, setPosition] = useState<Position | null>(null);
   const [range, setRange] = useState<ExploreRange>('today');
+  const [prepareNote, setPrepareNote] = useState<string | null>(null);
 
   const explore = useExploreCity(position, range);
   const activate = useActivateDestination();
@@ -211,11 +213,18 @@ export default function ExploreCity() {
 
   const prepare = async () => {
     if (!data.candidate) return;
+    setPrepareNote(null);
     try {
       await activate.mutateAsync(data.candidate.candidate_token);
       await explore.refetch();
-    } catch {
-      /* The hook has already said why. */
+    } catch (cause) {
+      /* A 429 already has its own alert from the hook; saying it twice is noise. */
+      if (cause instanceof ApiError && cause.status === 429) return;
+      const message = cause instanceof Error ? cause.message : 'Could not prepare that city.';
+      setPrepareNote(message);
+      if (cause instanceof ApiError && cause.status === 402) {
+        router.push('/paywall');
+      }
     }
   };
 
@@ -261,6 +270,7 @@ export default function ExploreCity() {
               <T variant="body" color={colors.text.secondary}>
                 We can gather its places now. It takes a few minutes, and this page fills in when it is done.
               </T>
+              {prepareNote ? <Note tone="warning">{prepareNote}</Note> : null}
               <Button label={`Prepare ${data.candidate.name}`} loading={activate.isPending} onPress={() => void prepare()} />
             </View>
           </Card>

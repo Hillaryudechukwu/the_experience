@@ -6,10 +6,13 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   newIdempotencyKey,
   recordEvents,
+  useAddTripItem,
   useAvailability,
   useCreateBooking,
+  useCreateTrip,
   useExperience,
   useJournal,
+  useJourney,
   useMarkComplete,
   useToggleSave,
   useWriteJournal,
@@ -37,6 +40,7 @@ import { confirmAction, showAlert } from '../../src/lib/alert';
 import { clock, minutesLabel, sourceLabel, titleCase } from '../../src/lib/format';
 import { registerForPush } from '../../src/lib/push';
 import { shareExperience } from '../../src/lib/share';
+import { useSession } from '../../src/store/session';
 import { elevation, radius, space, TOUCH_TARGET, useTheme } from '../../src/theme';
 import { useBackTo } from '../../src/lib/navigation';
 
@@ -54,6 +58,14 @@ export default function ExperienceScreen() {
   const router = useRouter();
   const goBack = useBackTo('/(tabs)');
   const insets = useSafeAreaInsets();
+
+  const session = useSession();
+  const { data: journey, isLoading: journeyIsLoading, refetch: refetchJourney } = useJourney(session.journeyId);
+  const createTrip = useCreateTrip();
+  const addToDay = useAddTripItem();
+  const adding = createTrip.isPending || addToDay.isPending;
+  /* Without the stay's dates the day would be guessed, so wait for them. */
+  const journeyLoading = !!session.journeyId && journeyIsLoading;
 
   const { data, isLoading, isError, error } = useExperience(id!);
   const toggleSave = useToggleSave(id!);
@@ -117,9 +129,53 @@ export default function ExperienceScreen() {
   const status = openingStatus(dynamic.opening_hours.known, dynamic.opening_hours.open_now, dynamic.opening_hours.closes_at);
 
   /* Adaptive CTA (Figma: 20) — what this place actually needs next. */
+  const addThisToTheDay = async () => {
+    if (adding || journeyLoading) return;
+    if (session.journeyId && !journey) {
+      /* The trip did not load (a 404 clears it from the session on its own). */
+      void refetchJourney();
+      showAlert('Your trip did not load', 'Check your connection and try again.');
+      return;
+    }
+
+    const timezone = journey?.destination.timezone ?? session.destinationTimezone ?? 'UTC';
+    const date = dayForStay(journey?.starts_on, journey?.ends_on, timezone);
+    if (date === null) {
+      showAlert('This trip has ended', 'Start a new trip to add places to a day.');
+      return;
+    }
+
+    try {
+      let tripId = session.tripId;
+      if (!tripId) {
+        if (!session.journeyId) {
+          router.push('/(tabs)/trip');
+          return;
+        }
+        const created = await createTrip.mutateAsync(session.journeyId);
+        await session.setTrip(created.id);
+        tripId = created.id;
+      }
+
+      await addToDay.mutateAsync({
+        tripId,
+        experience_id: data.id,
+        date,
+        starts_at: startFor(date, descriptive.best_time_of_day),
+      });
+      router.push('/(tabs)/trip');
+    } catch (cause) {
+      showAlert('Could not add this', cause instanceof Error ? cause.message : 'Try again in a moment.');
+    }
+  };
+
   const primaryCta = dynamic.offers.length > 0
-    ? { label: 'Check tickets', onPress: () => setExpanded('offers') }
-    : { label: 'Add to my day', onPress: () => router.push('/(tabs)/trip') };
+    ? { label: 'Check tickets', onPress: () => setExpanded('offers'), disabled: false }
+    : {
+        label: adding ? 'Adding…' : 'Add to my day',
+        onPress: () => void addThisToTheDay(),
+        disabled: journeyLoading,
+      };
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background.base }}>
@@ -518,7 +574,13 @@ export default function ExperienceScreen() {
               style={{ flex: 1.4 }}
             />
           ) : (
-            <Button label={primaryCta.label} onPress={primaryCta.onPress} haptic="medium" style={{ flex: 1.4 }} />
+            <Button
+              label={primaryCta.label}
+              onPress={primaryCta.onPress}
+              disabled={primaryCta.disabled}
+              haptic="medium"
+              style={{ flex: 1.4 }}
+            />
           )}
         </Row>
       </View>
@@ -977,6 +1039,37 @@ function OfferCard({ offer, experienceId }: { offer: Offer; experienceId: string
       </Sheet>
     </Card>
   );
+}
+
+/** Today, kept inside the stay: its first day if it has not begun, null if it is over. */
+function dayForStay(starts: string | null | undefined, ends: string | null | undefined, timezone: string): string | null {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+
+  if (ends && today > ends) return null;
+  if (starts && today < starts) return starts;
+  return today;
+}
+
+/**
+ * A clock time that suits the place. A sunset place gets none: the server
+ * sets it from that day's sunset, which the phone does not know.
+ */
+function startFor(date: string, best: string[]): string | undefined {
+  const laterOnly = best.length > 0 && best.every((slot) => slot === 'golden_hour' || slot === 'evening' || slot === 'night');
+  if (laterOnly) return undefined;
+
+  const clock = best.includes('morning')
+      ? '10:00:00'
+      : best.includes('evening') || best.includes('night')
+        ? '18:30:00'
+        : '14:00:00';
+
+  return `${date}T${clock}`;
 }
 
 function Meter({ label, value, inverted }: { label: string; value: number; inverted?: boolean }) {

@@ -138,6 +138,10 @@ export function useActivateDestination() {
       })),
     onSuccess: () => client.invalidateQueries({ queryKey: ['destinations'] }),
     onError: (cause) => {
+      /* 402 is the paywall. The screen that asked sends the traveller there
+         and says why; an alert on top of that is a second, easy-to-miss dialog. */
+      if (cause instanceof ApiError && cause.status === 402) return;
+
       if (cause instanceof ApiError && cause.status === 429) {
         showActivationLimit(cause);
 
@@ -780,6 +784,21 @@ export function useTrip(id: string | null) {
 export function useCreateTrip() {
   return useMutation({
     mutationFn: (journeyId: string) => wrapped(http.post<{ data: Trip }>('/trips', { journey_id: journeyId })),
+  });
+}
+
+/** Puts one place on a day, and creates the plan if the trip does not have one yet. */
+export function useAddTripItem() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: (body: { tripId: string; experience_id: string; date: string; starts_at?: string }) =>
+      wrapped(http.post<{ data: { id: string } }>(`/trips/${body.tripId}/items`, {
+        experience_id: body.experience_id,
+        date: body.date,
+        starts_at: body.starts_at,
+      })),
+    onSuccess: (_data, body) => client.invalidateQueries({ queryKey: keys.trip(body.tripId) }),
   });
 }
 

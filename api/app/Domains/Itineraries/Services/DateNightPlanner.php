@@ -89,6 +89,7 @@ class DateNightPlanner
 
         $includeNightcap = (bool) ($options['include_nightcap'] ?? true);
         $withOpener = $evening->minutes() >= (int) $config['opener_min_evening_minutes'];
+        $config['budget'] = $options['budget'] ?? 'relaxed';
 
         $pins = $options['pins'] ?? [];
 
@@ -106,6 +107,7 @@ class DateNightPlanner
         $notice = match (true) {
             $stops === [] => 'Nothing fits that evening. An earlier start or a bigger budget would open more up.',
             ! $this->hasRole($stops, 'dinner') => 'No dinner spot fits that evening, so this is the rest of it. An earlier start would open more up.',
+            $includeNightcap && ! $this->hasRole($stops, 'nightcap') => 'No drink fit after dinner this evening.',
             default => null,
         };
 
@@ -312,6 +314,18 @@ class DateNightPlanner
         $ranked = array_values(array_filter($ranked, fn (ScoredExperience $s) => $s->score >= self::MIN_SCORE));
         if ($ranked === []) {
             return null;
+        }
+
+        /* "Treat ourselves" is a meal you pay for. A free hall can still be
+           dinner when no paid place is good enough, and a low budget may want it. */
+        if ($role === 'dinner' && ($config['budget'] ?? 'relaxed') !== 'low') {
+            $paid = array_values(array_filter(
+                $ranked,
+                fn (ScoredExperience $s) => ! $s->candidate->experience->is_free,
+            ));
+            if ($paid !== []) {
+                $ranked = $paid;
+            }
         }
 
         usort($ranked, function (ScoredExperience $a, ScoredExperience $b) use ($feasible) {
