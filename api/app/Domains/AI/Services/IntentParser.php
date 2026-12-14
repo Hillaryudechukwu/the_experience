@@ -15,6 +15,14 @@ use Illuminate\Support\Str;
  */
 class IntentParser
 {
+    /** Moods that do not read as "something <mood>". */
+    private const MOOD_ECHO = [
+        'hungry' => 'somewhere to eat',
+        'curious' => 'something to explore',
+        'inspired' => 'something inspiring',
+        'energetic' => 'something active',
+    ];
+
     public function parse(string $message, CarbonImmutable $now): array
     {
         $text = mb_strtolower(trim($message));
@@ -138,6 +146,18 @@ class IntentParser
             }
         }
 
+        if ($intent['mood'] !== null) {
+            $intent['echo'][] = self::MOOD_ECHO[$intent['mood']] ?? 'something '.$intent['mood'];
+        }
+
+        /* "Tonight" is the evening they named, not whatever hour the question
+           was asked. ContextEngine scores it at the evening's start; it is
+           not a filter on what can be recommended. */
+        if ($this->mentions($text, ['tonight', 'this evening', 'later tonight'])) {
+            $intent['echo'][] = 'tonight';
+            $intent['filters']['tonight'] = true;
+        }
+
         if ($this->mentions($text, ['walking distance', 'near me', 'nearby', 'close to me', 'around here'])) {
             $intent['filters']['radius_metres'] = 2000;
             $intent['echo'][] = 'within walking distance';
@@ -157,7 +177,7 @@ class IntentParser
         /* Only fall back to a text query when nothing structured was understood.
            Otherwise "free things for children" would also demand those three
            words appear in the title, and match nothing. */
-        $structured = array_diff_key($intent['filters'], array_flip(['radius_metres']));
+        $structured = array_diff_key($intent['filters'], array_flip(['radius_metres', 'tonight']));
 
         if ($structured === [] && $intent['window_minutes'] === null && $intent['mood'] === null) {
             $intent['filters']['query'] = $this->freeText($text);
@@ -168,7 +188,7 @@ class IntentParser
 
     private function freeText(string $text): ?string
     {
-        $stripped = preg_replace('/\b(what|whats|where|when|can|i|me|my|the|a|an|is|are|to|do|for|near|with|something|things|good|best|show|find|any)\b/', ' ', $text);
+        $stripped = preg_replace('/\b(what|whats|where|when|can|i|me|my|the|a|an|is|are|to|do|for|near|with|something|things|good|best|show|find|any|tonight|this evening|later)\b/', ' ', $text);
         $stripped = trim(preg_replace('/\s+/', ' ', (string) $stripped));
 
         return mb_strlen($stripped) >= 4 && str_word_count($stripped) <= 4 ? $stripped : null;

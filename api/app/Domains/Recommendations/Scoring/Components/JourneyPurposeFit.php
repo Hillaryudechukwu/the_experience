@@ -60,15 +60,28 @@ class JourneyPurposeFit implements ScoreComponent
             $value += (($affinity[$interest] ?? 0) / 100) * ($boost / 200);
         }
 
-        /* Journey Mission soft goals (spec s3.3) — influential, never overriding. */
+        /* Journey Mission soft goals (spec s3.3) — influential, never overriding.
+           One reason, not the same sentence once per goal: the strongest
+           match, in the traveller's words where we have them. Sunset is only
+           claimed for a place that is actually good at golden hour, and then
+           wins, because "a view" would hide the thing they wrote. */
+        $named = [];
         foreach ($context->missionGoalWeights as $goal => $weight) {
             $match = $this->goalMatch($goal, $candidate);
             if ($match !== null) {
                 $value += $match * $weight * 0.25;
                 if ($match > 0.6 && $weight > 0.5) {
-                    $reasons[] = Reason::plus('Serves what you said you wanted from this trip');
+                    $named[$goal] = $match * $weight;
                 }
             }
+        }
+        if (isset($named['golden_hour']) && ! in_array('golden_hour', (array) $experience->best_time_of_day, true)) {
+            unset($named['golden_hour']);
+        }
+        if ($named !== []) {
+            arsort($named);
+            $goal = isset($named['golden_hour']) ? 'golden_hour' : (string) array_key_first($named);
+            $reasons[] = Reason::plus(self::GOAL_REASONS[$goal] ?? 'Serves what you said you wanted from this trip');
         }
 
         /* First-time visitor mode (spec s5.2). */
@@ -102,6 +115,21 @@ class JourneyPurposeFit implements ScoreComponent
 
         return new ComponentScore($this->key(), max(0.0, min(1.0, $value)), $reasons);
     }
+
+    /** What the traveller actually asked for, in the words the card can show once. */
+    private const GOAL_REASONS = [
+        'golden_hour' => 'You asked for sunset',
+        'scenic' => 'You asked for a view',
+        'viewpoints' => 'You asked for a view',
+        'romantic' => 'You asked for something romantic',
+        'authentic_food' => 'You asked for the food',
+        'good_food' => 'You asked for the food',
+        'memorable_dining' => 'You asked for a meal worth the evening',
+        'local_life' => 'You asked for somewhere local',
+        'neighbourhood_feel' => 'You asked for the neighbourhood',
+        'restful' => 'You asked for somewhere quiet',
+        'reflective' => 'You asked for somewhere quiet',
+    ];
 
     /** 0..1 for how well the candidate serves an interpreted mission goal. */
     private function goalMatch(string $goal, ExperienceCandidate $candidate): ?float

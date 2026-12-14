@@ -54,6 +54,124 @@ class ExperienceScoreTest extends TestCase
         $this->assertStringStartsWith('market', $layover[0]->candidate->experience->slug);
     }
 
+    public function test_a_sunset_mission_is_named_once_and_not_as_a_generic_sentence(): void
+    {
+        $destination = $this->destination();
+        $guest = \App\Domains\Identity\Models\GuestSession::create(['token' => \Illuminate\Support\Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+
+        $this->journey($destination, $actor, [
+            'reason' => 'romantic',
+            'adults' => 2,
+            'mission_text' => 'I want sunset with my partner',
+        ]);
+        $this->experience($destination, [
+            'slug' => 'miradouro',
+            'title' => 'Sunset viewpoint',
+            'interest_affinity' => ['photography' => 96],
+            'mood_affinity' => ['romantic' => 92],
+            'romance_score' => 92,
+            'best_time_of_day' => ['golden_hour'],
+            'categories' => ['romantic'],
+            'lat' => 51.5090,
+            'lng' => -0.1285,
+        ]);
+
+        $context = app(ContextEngine::class)->build($actor, [
+            'destination_id' => $destination->id,
+            'lat' => 51.5074,
+            'lng' => -0.1278,
+        ]);
+        $candidate = app(CandidateBuilder::class)->build($context, ['destination_id' => $destination->id])[0];
+        $positive = app(ExperienceScorer::class)->score($candidate, $context)->explanation()['positive'];
+
+        $asked = array_values(array_filter($positive, fn (string $line) => str_contains($line, 'You asked')));
+
+        $this->assertSame(['You asked for sunset'], $asked);
+        $this->assertNotContains('Serves what you said you wanted from this trip', $positive);
+    }
+
+    public function test_sunset_is_not_claimed_for_a_place_that_is_not_good_at_golden_hour(): void
+    {
+        $destination = $this->destination();
+        $guest = \App\Domains\Identity\Models\GuestSession::create(['token' => \Illuminate\Support\Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+
+        $this->journey($destination, $actor, [
+            'reason' => 'romantic',
+            'adults' => 2,
+            'mission_text' => 'I want sunset with my partner',
+        ]);
+        $this->experience($destination, [
+            'slug' => 'miradouro',
+            'title' => 'Sunset viewpoint',
+            'interest_affinity' => ['photography' => 96],
+            'mood_affinity' => ['romantic' => 92],
+            'romance_score' => 92,
+            'categories' => ['romantic'],
+            'lat' => 51.5090,
+            'lng' => -0.1285,
+        ]);
+
+        $context = app(ContextEngine::class)->build($actor, [
+            'destination_id' => $destination->id,
+            'lat' => 51.5074,
+            'lng' => -0.1278,
+        ]);
+        $candidate = app(CandidateBuilder::class)->build($context, ['destination_id' => $destination->id])[0];
+        $positive = app(ExperienceScorer::class)->score($candidate, $context)->explanation()['positive'];
+
+        $asked = array_values(array_filter($positive, fn (string $line) => str_contains($line, 'You asked')));
+
+        /* Without a golden-hour fit, the strongest other goal speaks: the view. */
+        $this->assertSame(['You asked for a view'], $asked);
+    }
+
+    public function test_a_goal_without_its_own_words_keeps_the_general_reason(): void
+    {
+        $destination = $this->destination();
+        $guest = \App\Domains\Identity\Models\GuestSession::create(['token' => \Illuminate\Support\Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+
+        $this->journey($destination, $actor, [
+            'adults' => 2,
+            'children' => 2,
+            'mission_text' => 'Something the kids will love',
+        ]);
+        $this->experience($destination, [
+            'slug' => 'aquarium',
+            'title' => 'Aquarium',
+            'child_friendly_score' => 95,
+            'lat' => 51.5090,
+            'lng' => -0.1285,
+        ]);
+
+        $context = app(ContextEngine::class)->build($actor, [
+            'destination_id' => $destination->id,
+            'lat' => 51.5074,
+            'lng' => -0.1278,
+        ]);
+        $candidate = app(CandidateBuilder::class)->build($context, ['destination_id' => $destination->id])[0];
+        $positive = app(ExperienceScorer::class)->score($candidate, $context)->explanation()['positive'];
+
+        $this->assertContains('Serves what you said you wanted from this trip', $positive);
+    }
+
+    public function test_tonight_asked_in_the_morning_is_scored_for_the_evening(): void
+    {
+        \Carbon\CarbonImmutable::setTestNow('2026-12-13 11:20:00');
+        $destination = $this->destination();
+
+        $context = app(ContextEngine::class)->build(new Actor(), [
+            'destination_id' => $destination->id,
+            'tonight' => true,
+        ]);
+
+        \Carbon\CarbonImmutable::setTestNow();
+
+        $this->assertSame('19:00', $context->now->format('H:i'));
+    }
+
     public function test_a_component_without_data_is_neutral_rather_than_zero(): void
     {
         $destination = $this->destination();

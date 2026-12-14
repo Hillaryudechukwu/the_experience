@@ -107,6 +107,7 @@ class ExperiencePresenter
                     'known' => $hours->isKnown(),
                     'schedule' => $hours->toArray(),
                     'open_now' => $hours->isOpenAt($now),
+                    'always_open' => $hours->isAlwaysOpenOn($now),
                     'closes_at' => $hours->closesAt($now)?->toIso8601String(),
                     'freshness' => ($place?->openingHoursFreshness() ?? Freshness::unknown())->toArray(),
                 ],

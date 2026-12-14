@@ -24,6 +24,18 @@ export default function Purpose() {
   const draft = useOnboardingDraft();
   const [showAll, setShowAll] = useState(false);
 
+  const COUPLE_REASONS = new Set(['romantic', 'honeymoon', 'anniversary']);
+  /* Only undo a bump we made ourselves, never a count they chose. The flag
+     lives in the draft so it survives leaving and coming back. */
+  const pick = (reason: string) => {
+    if (COUPLE_REASONS.has(reason)) {
+      draft.set(draft.adults < 2 ? { reason, adults: 2, adultsBumped: true } : { reason });
+    } else {
+      const undo = draft.adultsBumped && draft.adults === 2;
+      draft.set({ reason, adultsBumped: false, ...(undo ? { adults: 1 } : {}) });
+    }
+  };
+
   const options = showAll ? [...JOURNEY_REASONS, ...MORE_REASONS] : JOURNEY_REASONS;
 
   return (
@@ -49,7 +61,7 @@ export default function Purpose() {
                 key={reason.key}
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
-                onPress={() => draft.set({ reason: reason.key })}
+                onPress={() => pick(reason.key)}
                 style={({ pressed }) => ({
                   width: '48%',
                   flexGrow: 1,
