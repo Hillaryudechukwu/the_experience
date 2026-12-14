@@ -103,7 +103,8 @@ return [
         'reminder_at' => '15:00',
         'stops' => [
             'opener' => ['categories' => ['romantic', 'culture', 'nature', 'iconic'], 'min' => 45, 'max' => 75],
-            'dinner' => ['categories' => ['food_experience'], 'min' => 75, 'max' => 120],
+            /* A market is tagged as food but is not a meal. */
+            'dinner' => ['categories' => ['food_experience'], 'exclude_kinds' => ['market'], 'min' => 75, 'max' => 120],
             'nightcap' => ['categories' => ['nightlife'], 'min' => 45, 'max' => 60],
         ],
         /* Per person, in the minor unit of the destination's currency. */

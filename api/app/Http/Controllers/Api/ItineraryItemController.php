@@ -16,6 +16,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class ItineraryItemController extends ApiController
 {
@@ -66,6 +67,7 @@ class ItineraryItemController extends ApiController
 
         $model = Itinerary::with('trip.journey.anchors', 'trip.journey.destination', 'days')->findOrFail($itinerary);
         $this->assertOwned($request, $model);
+        $this->assertStopsFitTheirRoles($data['stops']);
 
         /* In the order they happen, whatever order they were sent in: the
            reminder and the trip both read the first stop as the start. */
@@ -191,6 +193,36 @@ class ItineraryItemController extends ApiController
         ]);
 
         return $item;
+    }
+
+    /**
+     * The planner never puts an excluded kind of place in a slot, but a plan
+     * made before a rule changed, or any client, can still send one: a market
+     * saved as dinner. The same config decides both.
+     *
+     * @param  list<array{role: string, experience_id: string}>  $stops
+     */
+    private function assertStopsFitTheirRoles(array $stops): void
+    {
+        $experiences = Experience::query()
+            ->with('place:id,kind')
+            ->whereIn('id', array_column($stops, 'experience_id'))
+            ->get(['id', 'place_id', 'title'])
+            ->keyBy(fn (Experience $experience) => strtolower($experience->id));
+
+        $errors = [];
+        foreach ($stops as $i => $stop) {
+            $excluded = config("experience.date_night.stops.{$stop['role']}.exclude_kinds", []);
+            /* The uuid rule takes either case, the column matches either, and the key is lowercase. */
+            $experience = $experiences[strtolower($stop['experience_id'])] ?? null;
+            if (in_array($experience?->place?->kind, $excluded, true)) {
+                $errors["stops.{$i}.experience_id"] = "{$experience->title} can't be this evening's {$stop['role']}. Refresh the plan for a new one.";
+            }
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
     }
 
     /**

@@ -12,6 +12,7 @@ use App\Domains\Shared\ValueObjects\Actor;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
+use Illuminate\Testing\TestResponse;
 use Tests\Support\BuildsTravelScenarios;
 use Tests\TestCase;
 
@@ -181,6 +182,62 @@ class DateNightTest extends TestCase
         $this->assertStringContainsString('No dinner', $response->json('notice'));
     }
 
+    public function test_a_farmers_market_open_at_dinner_is_not_the_meal(): void
+    {
+        $this->evening();
+
+        /* Closer than the bistro, tagged as food the way ingestion tags a market,
+           and open through the evening. Hours must not be what keeps it out. */
+        $this->farmersMarket();
+
+        $response = $this->plan(['date' => '2026-11-03'])->assertOk();
+        $stops = $response->json('data.stops');
+
+        $this->assertSame('Candlelit bistro', $this->dinner($stops));
+        $this->assertNotContains('Maitama Farmers Market', $this->titles($stops));
+    }
+
+    public function test_a_market_is_not_dinner_even_when_it_is_the_only_food(): void
+    {
+        $this->experience($this->destination, [
+            'slug' => 'viewpoint',
+            'title' => 'Sunset viewpoint',
+            'categories' => ['romantic', 'quick_experience'],
+            'expected_duration_minutes' => 60,
+        ]);
+        $this->farmersMarket();
+
+        $response = $this->plan(['date' => '2026-11-03'])->assertOk();
+
+        $this->assertNull($this->dinner($response->json('data.stops') ?? []));
+        $this->assertNotContains('Maitama Farmers Market', $this->titles($response->json('data.stops') ?? []));
+        $this->assertStringContainsString('No dinner', $response->json('notice'));
+    }
+
+    public function test_a_market_tagged_romantic_can_still_open_the_evening(): void
+    {
+        $this->evening(withOpener: false);
+        $this->farmersMarket(['categories' => ['food_experience', 'romantic']]);
+
+        $response = $this->plan(['date' => '2026-11-03'])->assertOk();
+        $stops = $response->json('data.stops');
+
+        $this->assertSame('Candlelit bistro', $this->dinner($stops));
+        $this->assertSame('opener', collect($stops)->firstWhere('experience.title', 'Maitama Farmers Market')['role'] ?? null);
+    }
+
+    public function test_a_market_tagged_nightlife_can_still_close_the_evening(): void
+    {
+        $this->evening(withNightcap: false);
+        $this->farmersMarket(['categories' => ['food_experience', 'nightlife']]);
+
+        $response = $this->plan(['date' => '2026-11-03'])->assertOk();
+        $stops = $response->json('data.stops');
+
+        $this->assertSame('Candlelit bistro', $this->dinner($stops));
+        $this->assertSame('nightcap', collect($stops)->firstWhere('experience.title', 'Maitama Farmers Market')['role'] ?? null);
+    }
+
     public function test_planning_a_date_neither_writes_nor_reads_live_intent(): void
     {
         $this->evening();
@@ -328,7 +385,7 @@ class DateNightTest extends TestCase
         $this->plan([])->assertStatus(422)->assertJsonValidationErrors('date');
     }
 
-    private function plan(array $body, array $headers = []): \Illuminate\Testing\TestResponse
+    private function plan(array $body, array $headers = []): TestResponse
     {
         return $this->postJson('/api/discovery/date-night', array_merge([
             'destination_id' => $this->destination->id,
@@ -348,19 +405,56 @@ class DateNightTest extends TestCase
         return null;
     }
 
-    /** A first stop, a dinner and a nightcap, all a short walk apart and open late. */
-    private function evening(bool $nightcapFarAway = false): void
+    /** A farmers market, tagged as food the way ingestion tags one, open all evening. */
+    private function farmersMarket(array $overrides = []): void
     {
-        $this->experience($this->destination, [
-            'slug' => 'viewpoint',
-            'title' => 'Sunset viewpoint',
-            'categories' => ['romantic', 'quick_experience'],
-            'mood_affinity' => ['romantic' => 90],
+        $this->experience($this->destination, array_merge([
+            'slug' => 'farmers-market',
+            'title' => 'Maitama Farmers Market',
+            'kind' => 'market',
+            'categories' => ['food_experience', 'local_favourite', 'free'],
+            'interest_affinity' => ['food' => 98, 'local_life' => 85],
+            'mood_affinity' => ['hungry' => 90, 'social' => 85, 'romantic' => 90],
             'romance_score' => 90,
-            'weather_exposure' => 'outdoor',
+            'is_free' => true,
+            'min_duration_minutes' => 30,
             'expected_duration_minutes' => 60,
-            'lat' => 51.5075, 'lng' => -0.1278,
-        ]);
+            'max_duration_minutes' => 120,
+            'opening_hours' => $this->openAllWeek('08:00', '23:00'),
+            'lat' => 51.5074, 'lng' => -0.1278,
+        ], $overrides));
+    }
+
+    /** Chosen stops and the alternatives offered for each of them. */
+    private function titles(array $stops): array
+    {
+        $titles = [];
+
+        foreach ($stops as $stop) {
+            $titles[] = $stop['experience']['title'];
+            foreach ($stop['alternatives'] as $alternative) {
+                $titles[] = $alternative['title'];
+            }
+        }
+
+        return $titles;
+    }
+
+    /** A first stop, a dinner and a nightcap, all a short walk apart and open late. */
+    private function evening(bool $nightcapFarAway = false, bool $withOpener = true, bool $withNightcap = true): void
+    {
+        if ($withOpener) {
+            $this->experience($this->destination, [
+                'slug' => 'viewpoint',
+                'title' => 'Sunset viewpoint',
+                'categories' => ['romantic', 'quick_experience'],
+                'mood_affinity' => ['romantic' => 90],
+                'romance_score' => 90,
+                'weather_exposure' => 'outdoor',
+                'expected_duration_minutes' => 60,
+                'lat' => 51.5075, 'lng' => -0.1278,
+            ]);
+        }
 
         $this->experience($this->destination, [
             'slug' => 'bistro',
@@ -376,16 +470,18 @@ class DateNightTest extends TestCase
             'lat' => 51.5078, 'lng' => -0.1281,
         ]);
 
-        $this->experience($this->destination, [
-            'slug' => 'wine-bar',
-            'title' => 'Wine bar',
-            'categories' => ['nightlife'],
-            'mood_affinity' => ['romantic' => 80],
-            'romance_score' => 80,
-            'expected_duration_minutes' => 50,
-            'opening_hours' => $this->openAllWeek('16:00', '23:59'),
-            'lat' => $nightcapFarAway ? 51.5500 : 51.5080,
-            'lng' => $nightcapFarAway ? -0.1900 : -0.1283,
-        ]);
+        if ($withNightcap) {
+            $this->experience($this->destination, [
+                'slug' => 'wine-bar',
+                'title' => 'Wine bar',
+                'categories' => ['nightlife'],
+                'mood_affinity' => ['romantic' => 80],
+                'romance_score' => 80,
+                'expected_duration_minutes' => 50,
+                'opening_hours' => $this->openAllWeek('16:00', '23:59'),
+                'lat' => $nightcapFarAway ? 51.5500 : 51.5080,
+                'lng' => $nightcapFarAway ? -0.1900 : -0.1283,
+            ]);
+        }
     }
 }

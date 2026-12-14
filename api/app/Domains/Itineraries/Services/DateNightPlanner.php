@@ -68,7 +68,7 @@ class DateNightPlanner
         $config = config('experience.date_night');
 
         $context = $this->contextEngine->build($actor, array_merge($input, [
-            'now' => $options['date'] . ' ' . ($options['starts_at'] ?? $config['default_start']),
+            'now' => $options['date'].' '.($options['starts_at'] ?? $config['default_start']),
             'surface' => 'date_night',
             'mood' => 'romantic',
             'adults' => 2,
@@ -358,12 +358,23 @@ class DateNightPlanner
         return $scored->score - ($travel?->minutes ?? 0) * self::SLOT_PENALTY_PER_TRAVEL_MINUTE;
     }
 
-    /** Which slot a candidate can fill — dinner first, so a restaurant is never an opener. */
+    /**
+     * Which slot a candidate can fill — dinner first, so a restaurant is never an opener.
+     *
+     * A slot can rule out kinds of place. A market is tagged as food, and its
+     * affinity says so, but it is not a meal: it may still open or close the
+     * evening when its categories say it can.
+     */
     private function roleOf(ExperienceCandidate $candidate, array $config): ?string
     {
+        $kind = $candidate->experience->place?->kind;
         $isFood = ($candidate->experience->interest_affinity['food'] ?? 0) >= 70;
 
         foreach (['dinner', 'nightcap', 'opener'] as $role) {
+            if (in_array($kind, $config['stops'][$role]['exclude_kinds'] ?? [], true)) {
+                continue;
+            }
+
             if ($role === 'dinner' && $isFood) {
                 return 'dinner';
             }

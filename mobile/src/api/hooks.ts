@@ -456,6 +456,14 @@ export function useSaveDateNight(tripId: string | null, itineraryId: string | nu
   return useMutation({
     mutationFn: (body: DateNightSave) =>
       wrapped(http.post<{ data: DateNightSaved }>(`/itineraries/${itineraryId}/date-night`, body)),
+    /* A refused stop means the plan on screen is stale: fetch a fresh one rather than fail on every retry.
+       Other refusals (an overlap with the trip) are not fixed by a new plan, so they leave it alone. */
+    onError: (cause) => {
+      const errors = cause instanceof ApiError && cause.status === 422 ? (cause.body as { errors?: object } | null)?.errors : undefined;
+      if (errors && Object.keys(errors).some((field) => field.endsWith('.experience_id'))) {
+        void client.invalidateQueries({ queryKey: ['date-night'] });
+      }
+    },
     onSettled: () => client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') }),
   });
 }
