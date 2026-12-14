@@ -51,6 +51,8 @@
     and cannot be undone.
   </p>
 
+  @include('legal.app-store')
+
   <h2>How to request deletion</h2>
   <p><strong>In the app (fastest)</strong></p>
   <ol>

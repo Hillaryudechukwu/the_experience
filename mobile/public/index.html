@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="%LANG_ISO_CODE%">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+    <title>%WEB_TITLE%</title>
+    <!-- The `react-native-web` recommended style reset: https://necolas.github.io/react-native-web/docs/setup/#root-element -->
+    <style id="expo-reset">
+      /* These styles make the body full-height */
+      html,
+      body {
+        height: 100%;
+        background: #0D1B2A;
+      }
+      .store-link {
+        margin: 0;
+        padding: 12px 16px 0;
+        text-align: center;
+        color: #F2F6FC;
+        font: 13px/1.4 -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      .store-link a {
+        color: #F2F6FC;
+      }
+      /* These styles disable body scrolling if you are using <ScrollView> */
+      body {
+        overflow: hidden;
+        /* Column so #root takes the height left under the store link, not the full viewport. */
+        display: flex;
+        flex-direction: column;
+      }
+      /* These styles make the root element full-height */
+      #root {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+      }
+    </style>
+  </head>
+
+  <body>
+    <!-- Use static rendering with Expo Router to support running without JavaScript. -->
+    <noscript>
+      You need to enable JavaScript to run this app.
+    </noscript>
+    <!-- Crawlable listing link, read by Google before the app renders. Static: keep it in step with experience.brand.app_store_url and APP_NAME in the API. -->
+    <p class="store-link"><a href="https://apps.apple.com/app/id6822037408">WAYOA on the App Store</a>.</p>
+    <!-- The root element for your Expo app. -->
+    <div id="root"></div>
+  </body>
+</html>

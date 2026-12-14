@@ -45,6 +45,8 @@
     month costs, what happens when you stop it, and what we do and do not hold.
   </p>
 
+  @include('legal.app-store')
+
   <h2>The subscription</h2>
 
   <table>

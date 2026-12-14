@@ -25,6 +25,8 @@ return [
     'brand' => [
         'tagline' => 'Know where to go.',
         'description' => env('APP_NAME', 'WAYOA').' helps travellers discover, plan and book experiences that fit their journey.',
+        // Country-neutral listing. Google reads this from the public HTML; the stores already have the app.
+        'app_store_url' => 'https://apps.apple.com/app/id6822037408',
     ],
 
     'engine_version' => 'score-v1.4',

@@ -66,6 +66,20 @@ class LegalPagesTest extends TestCase
         $page->assertSee('the start and end of the period you have paid for', false);
     }
 
+    /** A plain HTML link is what Google can read. The SPA homepage is separate. */
+    public function test_the_pages_link_to_the_app_store_listing(): void
+    {
+        $listing = config('experience.brand.app_store_url');
+        $label = config('app.name').' on the App Store';
+
+        foreach (['/legal/privacy', '/legal/terms', '/legal/delete-account'] as $path) {
+            $this->get($path)
+                ->assertOk()
+                ->assertSee('href="'.$listing.'"', false)
+                ->assertSee($label, false);
+        }
+    }
+
     /** Each page links to the other, which is what the stores check for. */
     public function test_the_pages_point_at_each_other(): void
     {
@@ -135,7 +149,10 @@ class LegalPagesTest extends TestCase
         foreach (['privacy.html', 'terms.html', 'delete-account.html'] as $name) {
             $file = base_path($directory . '/' . $name);
             $this->assertFileExists($file);
-            $this->assertStringContainsString('<!doctype html>', File::get($file));
+            $html = File::get($file);
+            $this->assertStringContainsString('<!doctype html>', $html);
+            $this->assertStringContainsString(config('experience.brand.app_store_url'), $html);
+            $this->assertStringContainsString('on the App Store', $html);
         }
 
         File::deleteDirectory(base_path($directory));
