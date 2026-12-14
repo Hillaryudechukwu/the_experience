@@ -27,7 +27,7 @@ const BUDGET = [
 
 const TOURIST_STYLE = [
   { value: 85, label: 'Iconic first' },
-  { value: 60, label: 'Balanced' },
+  { value: 60, label: 'A mix' },
   { value: 25, label: 'Mostly local' },
 ];
 
@@ -132,6 +132,7 @@ export default function TravelStyle() {
             <Choice
               key={option.key}
               label={option.label}
+              share
               selected={draft.budget === option.key}
               onPress={() => draft.set({ budget: option.key })}
             />
@@ -201,11 +202,14 @@ function Choice({
   label,
   hint,
   selected,
+  share = false,
   onPress,
 }: {
   label: string;
   hint?: string;
   selected: boolean;
+  /** Two per row, so a fourth option stays half width rather than a full bar. */
+  share?: boolean;
   onPress: () => void;
 }) {
   const colors = useTheme();
@@ -217,7 +221,7 @@ function Choice({
       onPress={onPress}
       style={({ pressed }) => ({
         flexGrow: 1,
-        minWidth: '30%',
+        ...(share ? { flexBasis: '40%' as const, maxWidth: '48%' as const } : { minWidth: '30%' as const }),
         paddingVertical: space.sm,
         paddingHorizontal: space.sm,
         borderRadius: radius.control,

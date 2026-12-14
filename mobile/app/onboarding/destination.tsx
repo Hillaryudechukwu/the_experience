@@ -41,6 +41,9 @@ export default function Destination() {
   const router = useRouter();
   const [query, setQuery] = useState('');
   const [locating, setLocating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const locateRequest = useRef(0);
+  const committing = useRef(false);
   const [locationNote, setLocationNote] = useState<string | null>(null);
   const [prepareNote, setPrepareNote] = useState<string | null>(null);
   const [worldwide, setWorldwide] = useState(false);
@@ -133,7 +136,19 @@ export default function Destination() {
     await setDestinationImport(result.import_id);
   };
 
+  const cancelLocate = () => {
+    /* Once a fix is in hand the session is being written; let that finish
+       rather than leave a half-saved destination behind. */
+    if (committing.current) return;
+    locateRequest.current += 1;
+    setLocating(false);
+    setLocationNote('Pick a city below instead.');
+  };
+
   const useMyLocation = async () => {
+    const request = ++locateRequest.current;
+    const current = () => request === locateRequest.current;
+    committing.current = false;
     setLocating(true);
     setLocationNote(null);
 
@@ -144,6 +159,12 @@ export default function Destination() {
 
     try {
       const permission = await checkOrRequestLocationPermission(true);
+
+      if (!current()) {
+        /* Cancelled, but a refusal is still a refusal. */
+        if (permission === 'denied') await setLocationPrecision('off');
+        return;
+      }
 
       if (permission === 'unavailable') {
         /* Services off or no answer from the OS: not a refusal, so keep the setting. */
@@ -159,6 +180,9 @@ export default function Destination() {
       }
 
       const coords = await getDeviceCoords();
+      if (!current()) return;
+      committing.current = true;
+      setSaving(true);
       await setCoords(coords, 'precise');
 
       const nearest = covered
@@ -166,22 +190,31 @@ export default function Destination() {
         .filter(({ distance }) => distance <= 100)
         .sort((a, b) => a.distance - b.distance)[0]?.destination;
 
+      if (!current()) return;
+
       if (nearest) {
         await setDestination(nearest, { useDeviceLocation: true });
+        if (!current()) return;
         setLocationNote(`Located near ${nearest.name}.`);
         router.push('/onboarding/purpose');
       } else {
         setLocationNote('Location found. We do not cover a nearby city yet, so choose one below.');
       }
     } catch (error) {
-      /* On web the browser prompt only appears inside getDeviceCoords, so Block lands here. */
+      /* On web the browser prompt only appears inside getDeviceCoords, so Block lands here.
+         A refusal is recorded even after Cancel; only the note is skipped. */
       if (isPermissionDeniedError(error)) {
-        await declined();
-      } else {
+        if (current()) await declined();
+        else await setLocationPrecision('off');
+      } else if (current()) {
         setLocationNote('Could not read your location. Choose a city below instead.');
       }
     } finally {
-      setLocating(false);
+      if (current()) {
+        committing.current = false;
+        setSaving(false);
+        setLocating(false);
+      }
     }
   };
 
@@ -241,13 +274,21 @@ export default function Destination() {
       />
 
       <Gutter style={{ marginTop: space.lg }}>
-        <Button
-          label={locating ? 'Locating…' : "I'm already here"}
-          tone="secondary"
-          onPress={useMyLocation}
-          disabled={locating}
-          icon={<Icon name="location" size={17} color={colors.text.primary} />}
-        />
+        {locating ? (
+          <Button
+            label={saving ? 'Saving…' : 'Cancel'}
+            tone="secondary"
+            onPress={cancelLocate}
+            disabled={saving}
+          />
+        ) : (
+          <Button
+            label="I'm already here"
+            tone="secondary"
+            onPress={useMyLocation}
+            icon={<Icon name="location" size={17} color={colors.text.primary} />}
+          />
+        )}
 
         {locationNote ? (
           <View style={{ marginTop: space.sm }}>

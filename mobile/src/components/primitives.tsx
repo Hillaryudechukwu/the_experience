@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSegments } from 'expo-router';
 
 import { useChrome } from '../store/chrome';
 import { elevation, radius, space, typeScale, type ColorTokens, type TypeVariant, useTheme } from '../theme';
@@ -34,6 +35,8 @@ export function Screen({
   tone?: 'base' | 'warm' | 'elevated';
 }) {
   const colors = useTheme();
+  /* Only tab screens have the tab bar under them. */
+  const inTabs = useSegments()[0] === '(tabs)';
   const background =
     tone === 'warm' ? colors.background.warm : tone === 'elevated' ? colors.background.elevated : colors.background.base;
 
@@ -50,7 +53,9 @@ export function Screen({
       /* Deep enough that the floating guide button never sits on top of the
          last card. A control that covers the content it sits beside is worse
          than one that is slightly further away. */
-      contentContainerStyle={[{ paddingBottom: 132 }, contentStyle]}
+      /* Tab bar, home indicator, and the Ask button. Short of this, the last
+         card — and on Plan, the first day — sits underneath them. */
+      contentContainerStyle={[{ paddingBottom: inTabs ? 180 : 132 }, contentStyle]}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
       refreshControl={refreshControl}
@@ -417,33 +422,56 @@ export function SectionHeader({
   caption,
   action,
   onAction,
+  stacked = false,
   style,
 }: {
   title: string;
   caption?: string;
   action?: string;
   onAction?: () => void;
+  /** Put the action under the title, for titles long enough to crowd it. */
+  stacked?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
   const colors = useTheme();
 
+  const link = action ? (
+    <Pressable
+      onPress={onAction}
+      hitSlop={10}
+      accessibilityRole="button"
+      style={stacked ? { alignSelf: 'flex-start', marginTop: 2 } : undefined}
+    >
+      <T variant="smallStrong" color={colors.action.primary}>
+        {action}
+      </T>
+    </Pressable>
+  ) : null;
+
+  const heading = (
+    <>
+      <T variant="h3">{title}</T>
+      {caption ? (
+        <T variant="small" color={colors.text.secondary}>
+          {caption}
+        </T>
+      ) : null}
+    </>
+  );
+
+  if (stacked) {
+    return (
+      <View style={[{ marginTop: space.xxl, marginBottom: space.sm, gap: 2 }, style]}>
+        {heading}
+        {link}
+      </View>
+    );
+  }
+
   return (
     <Row justify="space-between" align="flex-end" style={[{ marginTop: space.xxl, marginBottom: space.sm }, style]}>
-      <View style={{ flex: 1, gap: 2 }}>
-        <T variant="h3">{title}</T>
-        {caption ? (
-          <T variant="small" color={colors.text.secondary}>
-            {caption}
-          </T>
-        ) : null}
-      </View>
-      {action ? (
-        <Pressable onPress={onAction} hitSlop={10} accessibilityRole="button">
-          <T variant="smallStrong" color={colors.action.primary}>
-            {action}
-          </T>
-        </Pressable>
-      ) : null}
+      <View style={{ flex: 1, gap: 2 }}>{heading}</View>
+      {link}
     </Row>
   );
 }
