@@ -37,7 +37,7 @@ import {
 } from '../../src/components/primitives';
 import { toFitReasons, WhyThisFits } from '../../src/components/WhyThisFits';
 import { confirmAction, showAlert } from '../../src/lib/alert';
-import { clock, minutesLabel, sourceLabel, titleCase } from '../../src/lib/format';
+import { clock, minutesLabel, relatedLabel, sourceLabel, titleCase } from '../../src/lib/format';
 import { registerForPush } from '../../src/lib/push';
 import { shareExperience } from '../../src/lib/share';
 import { useSession } from '../../src/store/session';
@@ -247,7 +247,7 @@ export default function ExperienceScreen() {
                   <Row justify="space-between">
                     <View>
                       <T variant="label" color={colors.text.tertiary}>
-                        Elsewhere
+                        Public rating
                       </T>
                       <T variant="small" color={colors.text.secondary}>
                         {dynamic.rating.value.toFixed(1)} from {dynamic.rating.count.toLocaleString()} reviews
@@ -454,7 +454,7 @@ export default function ExperienceScreen() {
             {Object.entries(data.related).map(([type, items]) => (
               <View key={type} style={{ marginBottom: space.md }}>
                 <T variant="label" color={colors.text.tertiary} style={{ marginBottom: space.xs }}>
-                  {titleCase(type)}
+                  {relatedLabel(type)}
                 </T>
                 <Row gap={space.xs} wrap>
                   {items.map((item) => (

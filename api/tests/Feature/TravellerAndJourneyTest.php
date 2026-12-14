@@ -43,8 +43,21 @@ class TravellerAndJourneyTest extends TestCase
 
         $response->assertOk();
         $this->assertSame('moderate', $response->json('data.travel_pace'));
+        $this->assertSame('medium', $response->json('data.walking_tolerance'));
         $this->assertSame(3500, $response->json('data.daily_experience_budget.minor'));
         $this->assertSame('history', $response->json('data.interests.0.interest'));
+    }
+
+    public function test_a_new_profile_does_not_present_preferences_nobody_chose(): void
+    {
+        $token = $this->getJson('/api/destinations')->headers->get('X-Guest-Token');
+
+        $profile = $this->getJson('/api/traveller/profile', ['X-Guest-Token' => $token]);
+
+        $profile->assertOk();
+        $profile->assertJsonPath('data.walking_tolerance', null);
+        $profile->assertJsonPath('data.currency', null);
+        $profile->assertJsonPath('data.food_adventurousness', null);
     }
 
     public function test_experience_dna_summarises_the_profile_in_plain_language(): void

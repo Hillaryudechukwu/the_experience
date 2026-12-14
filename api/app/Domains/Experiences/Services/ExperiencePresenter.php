@@ -194,6 +194,22 @@ class ExperiencePresenter
             ];
         }
 
+        /* A short walk is also "near", and the graph stores both. The walk
+           is the one worth showing. A different kind of link, such as a
+           cheaper alternative, stays. */
+        $walkable = array_column($grouped['walkable_to'] ?? [], 'id');
+
+        if ($walkable !== [] && isset($grouped['near'])) {
+            $grouped['near'] = array_values(array_filter(
+                $grouped['near'],
+                fn (array $item): bool => ! in_array($item['id'], $walkable, true),
+            ));
+
+            if ($grouped['near'] === []) {
+                unset($grouped['near']);
+            }
+        }
+
         return $grouped;
     }
 }

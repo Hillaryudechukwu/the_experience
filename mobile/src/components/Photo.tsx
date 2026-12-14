@@ -70,7 +70,7 @@ export function Artwork({
       colors={[from, to]}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 1 }}
-      style={[{ height: height as number, width: '100%', alignItems: 'center', justifyContent: 'center' }, style]}
+      style={[{ height: height as number, width: '100%', alignItems: 'center', justifyContent: 'center', backgroundColor: from }, style]}
     >
       {glyph && size >= 20 ? (
         <Icon name={glyphFor(category)} size={size} color="rgba(255,255,255,0.34)" strokeWidth={1.4} />

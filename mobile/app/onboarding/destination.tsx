@@ -353,6 +353,11 @@ export default function Destination() {
                   </T>
                 </View>
               </Row>
+              {importProgress.data.status === 'queued' ? (
+                <Note>
+                  Still waiting to start. If this does not move on, pick a city we already cover.
+                </Note>
+              ) : null}
               {importProgress.data.status === 'failed' ? (
                 <View style={{ gap: space.sm }}>
                   {importProgress.data.retryable ? (
@@ -412,7 +417,7 @@ export default function Destination() {
           </Card>
         ))}
 
-        {!isLoading && query.trim().length >= 3 && destinations.length > 0 && !worldwide ? (
+        {!isLoading && query.trim().length >= 3 && destinations.length > 0 && !worldwide && !destinations.some((destination) => destination.name.trim().toLowerCase() === query.trim().toLowerCase()) ? (
           <Button
             label="Search worldwide for another city with this name"
             tone="secondary"
@@ -497,7 +502,7 @@ export default function Destination() {
 
             <Note>
               {elsewhere.length > 0
-                ? `Choose a city and ${BRAND.name} will prepare grounded recommendations from live place data. You can leave this screen while it works.`
+                ? `Choose a city and ${BRAND.name} will prepare recommendations from live place data. Stay here until it finishes, or pick a city we already cover.`
                 : `We could not find ${query.trim()} at all. Check the spelling, or pick one of these.`}
             </Note>
 

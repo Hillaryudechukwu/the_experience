@@ -37,7 +37,7 @@ export default function Paywall() {
   const pending = entitlement?.state === 'pending';
 
   const signOut = () => {
-    confirmAction('Sign out?', 'Sign in with another account to use a different month on this phone.', {
+    confirmAction('Sign out?', 'Sign in with another account to use a different month on this device.', {
       confirmLabel: 'Sign out',
       cancelLabel: 'Stay signed in',
       destructive: true,
@@ -243,19 +243,24 @@ export default function Paywall() {
         </Gutter>
       ) : null}
 
-      {/* The way out stays open. A paywall that traps someone with no way to
-          delete their account is a rejection on both stores. */}
-      <Gutter style={{ marginTop: signedIn ? space.md : space.xl, marginBottom: space.xxl }}>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.push('/account/delete')}
-          style={{ padding: space.sm, borderRadius: radius.control, alignSelf: 'flex-start' }}
-        >
-          <T variant="small" color={colors.text.tertiary}>
-            Delete your account
-          </T>
-        </Pressable>
-      </Gutter>
+      {/* A signed-in paywall still needs a way out. Stores reject one that
+          traps an account with no path to delete it. A guest has no account
+          here; deletion lives on their profile. */}
+      {signedIn ? (
+        <Gutter style={{ marginTop: space.md, marginBottom: space.xxl }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push('/account/delete')}
+            style={{ padding: space.sm, borderRadius: radius.control, alignSelf: 'flex-start' }}
+          >
+            <T variant="small" color={colors.text.tertiary}>
+              Delete your account
+            </T>
+          </Pressable>
+        </Gutter>
+      ) : (
+        <View style={{ height: space.xxl }} />
+      )}
     </Screen>
   );
 }

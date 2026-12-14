@@ -60,6 +60,24 @@ export function titleCase(value: string): string {
   return value.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+/** Graph relationship keys are internal. The screen says what the link means. */
+export function relatedLabel(type: string): string {
+  const labels: Record<string, string> = {
+    near: 'Nearby',
+    walkable_to: 'A short walk',
+    often_combined_with: 'Often combined',
+    similar_to: 'Similar',
+    alternative_to: 'Instead',
+    same_neighbourhood: 'Same neighbourhood',
+    better_before: 'Go here first',
+    cheaper_alternative: 'Costs less',
+    rainy_day_alternative: 'If it rains',
+    family_alternative: 'With children',
+  };
+
+  return labels[type] ?? titleCase(type);
+}
+
 /**
  * Calendar date as YYYY-MM-DD for API journey date fields.
  * Pass the destination timezone so “today” matches itinerary day matching on Home.
