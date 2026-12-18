@@ -11,7 +11,9 @@ import {
   useAvailability,
   useCreateBooking,
   useCreateTrip,
+  useTrip,
   useExperience,
+  useRefreshHours,
   useJournal,
   useJourney,
   useMarkComplete,
@@ -19,7 +21,8 @@ import {
   useWriteJournal,
   type RepeatVisitConflict,
 } from '../../src/api/hooks';
-import type { AvailabilitySlot, Freshness, Offer } from '../../src/api/types';
+import { http } from '../../src/api/client';
+import type { AvailabilitySlot, Freshness, Offer, Trip } from '../../src/api/types';
 import { AddToPlanSheet, type AddToPlanChoice } from '../../src/components/AddToPlanSheet';
 import { ScoreBadge, ScoreExplanation } from '../../src/components/ExperienceScore';
 import { Icon, type IconName } from '../../src/components/Icon';
@@ -66,11 +69,13 @@ export default function ExperienceScreen() {
   const { data: journey, isLoading: journeyIsLoading, refetch: refetchJourney } = useJourney(session.journeyId);
   const createTrip = useCreateTrip();
   const addToDay = useAddTripItem();
+  const trip = useTrip(session.tripId);
   const adding = createTrip.isPending || addToDay.isPending;
   /* Without the stay's dates the day would be guessed, so wait for them. */
   const journeyLoading = !!session.journeyId && journeyIsLoading;
 
   const { data, isLoading, isError, error } = useExperience(id!);
+  const refreshHours = useRefreshHours(id!);
   const toggleSave = useToggleSave(id!);
   const markComplete = useMarkComplete(id!);
   const writeJournal = useWriteJournal(id!);
@@ -188,6 +193,9 @@ export default function ExperienceScreen() {
         ...(choice.repeat
           ? { repeat_mode: choice.repeat.mode, move_item_id: choice.repeat.moveItemId ?? null }
           : {}),
+        ...(trip.data?.itinerary?.edit_revision !== undefined
+          ? { expected_revision: trip.data.itinerary.edit_revision }
+          : {}),
       };
       const signature = JSON.stringify(body);
       if (operation.current?.signature !== signature) {
@@ -205,6 +213,23 @@ export default function ExperienceScreen() {
         return;
       }
 
+      /* The write can succeed after the response is lost. Re-read the plan
+         before telling the traveller it failed, so a retry cannot add twice. */
+      const currentTripId = useSession.getState().tripId;
+      if (currentTripId) {
+        const fresh = await http.get<{ data: Trip }>(`/trips/${currentTripId}`).then((payload) => payload.data).catch(() => null);
+        const recovered = fresh?.itinerary?.days
+          .find((day) => day.date === choice.date)
+          ?.items.some((item) => item.experience?.id === data.id && clock(item.starts_at, timezone) === clock(choice.starts_at, timezone));
+
+        if (recovered) {
+          operation.current = null;
+          closePlanning();
+          router.push('/(tabs)/trip');
+          return;
+        }
+      }
+
       setPlanError(cause instanceof Error ? cause.message : 'Could not add this. Try again in a moment.');
     }
   };
@@ -219,7 +244,7 @@ export default function ExperienceScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background.base }}>
-      <ScrollView contentContainerStyle={{ paddingBottom: 120 }} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={{ paddingBottom: 140 }} showsVerticalScrollIndicator={false}>
         {/* ── Hero ───────────────────────────────────────────────────── */}
         <Photo
           id={data.id}
@@ -349,6 +374,14 @@ export default function ExperienceScreen() {
                 freshness={dynamic.opening_hours.freshness}
                 icon="clock"
               />
+              {dynamic.opening_hours.freshness.is_stale || !dynamic.opening_hours.known ? (
+                <Button
+                  label="Refresh opening hours"
+                  tone="secondary"
+                  onPress={() => refreshHours.mutate()}
+                  loading={refreshHours.isPending}
+                />
+              ) : null}
 
               {dynamic.requires_booking ? (
                 <Note tone="warning" icon={<Icon name="ticket" size={16} color={colors.status.warning} />}>

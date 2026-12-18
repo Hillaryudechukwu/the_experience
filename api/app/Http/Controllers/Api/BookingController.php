@@ -6,12 +6,16 @@ namespace App\Http\Controllers\Api;
 
 use App\Domains\Bookings\Models\Booking;
 use App\Domains\Bookings\Services\BookingService;
+use App\Domains\ExternalSources\Services\SandboxAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class BookingController extends ApiController
 {
-    public function __construct(private readonly BookingService $bookings) {}
+    public function __construct(
+        private readonly BookingService $bookings,
+        private readonly SandboxAccess $sandbox,
+    ) {}
 
     public function store(Request $request): JsonResponse
     {
@@ -42,6 +46,7 @@ class BookingController extends ApiController
         $model = Booking::with(['items', 'transitions'])
             ->ownedBy($this->actor($request))
             ->findOrFail($booking);
+        $this->assertSandboxVisible($request, $model);
 
         return response()->json([
             'data' => array_merge($this->bookings->payload($model), [
@@ -58,19 +63,54 @@ class BookingController extends ApiController
 
     public function index(Request $request): JsonResponse
     {
-        $bookings = Booking::with('items')->ownedBy($this->actor($request))->latest()->get();
+        $actor = $this->actor($request);
+        $bookings = Booking::with('items')->ownedBy($actor)->latest()->get()
+            ->filter(fn (Booking $booking) => ! $this->sandbox->isSandboxProvider($booking->provider) || $this->sandbox->allows($actor))
+            ->values();
 
         return response()->json([
             'data' => $bookings->map(fn (Booking $b) => $this->bookings->payload($b))->all(),
         ]);
     }
 
+    public function quote(Request $request, string $booking): JsonResponse
+    {
+        $model = Booking::with('items')->ownedBy($this->actor($request))->findOrFail($booking);
+        $this->assertSandboxVisible($request, $model);
+
+        return response()->json(['data' => $this->bookings->quoteCancellation($model)]);
+    }
+
     public function cancel(Request $request, string $booking): JsonResponse
     {
         $model = Booking::with('items')->ownedBy($this->actor($request))->findOrFail($booking);
+        $this->assertSandboxVisible($request, $model);
 
         return response()->json([
-            'data' => $this->bookings->cancel($this->actor($request), $model, $request->input('reason')),
+            'data' => $this->bookings->cancel(
+                $this->actor($request),
+                $model,
+                $request->input('reason'),
+                $request->input('quote_hash'),
+            ),
         ]);
+    }
+
+    public function reconcile(Request $request, string $booking): JsonResponse
+    {
+        $model = Booking::with('items')->ownedBy($this->actor($request))->findOrFail($booking);
+        $this->assertSandboxVisible($request, $model);
+
+        return response()->json([
+            'data' => $this->bookings->reconcileCancellation($model),
+        ]);
+    }
+
+    private function assertSandboxVisible(Request $request, Booking $booking): void
+    {
+        abort_if(
+            $this->sandbox->isSandboxProvider($booking->provider) && ! $this->sandbox->allows($this->actor($request)),
+            404,
+        );
     }
 }

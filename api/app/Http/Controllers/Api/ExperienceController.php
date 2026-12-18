@@ -10,6 +10,7 @@ use App\Domains\Discovery\Services\ContextEngine;
 use App\Domains\Experiences\Models\Experience;
 use App\Domains\Experiences\Services\ExperiencePresenter;
 use App\Domains\ExternalSources\Services\OfferService;
+use App\Domains\Places\Actions\RefreshPlaceHours;
 use App\Domains\Passport\Models\CompletedExperience;
 use App\Domains\Passport\Models\PassportEntry;
 use App\Domains\Passport\Models\SavedExperience;
@@ -27,6 +28,7 @@ class ExperienceController extends ApiController
         private readonly ExperienceScorer $scorer,
         private readonly OfferService $offers,
         private readonly RecordBehaviouralEvent $events,
+        private readonly RefreshPlaceHours $refreshHours,
     ) {}
 
     public function show(Request $request, string $experience): JsonResponse
@@ -71,6 +73,16 @@ class ExperienceController extends ApiController
     {
         return response()->json([
             'data' => $this->offers->offersFor(Experience::findOrFail($experience), $this->actor($request)),
+        ]);
+    }
+
+    public function refreshHours(Request $request, string $experience): JsonResponse
+    {
+        $model = Experience::with('place')->findOrFail($experience);
+        abort_if($model->place === null, 404);
+
+        return response()->json([
+            'data' => $this->refreshHours->handle($model->place),
         ]);
     }
 

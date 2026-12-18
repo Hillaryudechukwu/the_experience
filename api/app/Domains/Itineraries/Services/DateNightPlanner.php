@@ -51,6 +51,7 @@ class DateNightPlanner
         private readonly MoodBlend $moodBlend,
         private readonly RoutingProvider $routing,
         private readonly RecordBehaviouralEvent $events,
+        private readonly ScheduleEvaluator $schedule,
     ) {}
 
     /**
@@ -265,13 +266,21 @@ class DateNightPlanner
                 continue;
             }
 
-            $travel = $position === null
-                ? null
-                : $this->routing->estimate($position, $candidate->point, $base->walkingTolerance);
+            try {
+                $travel = $position === null
+                    ? null
+                    : $this->routing->estimate($position, $candidate->point, $base->walkingTolerance);
+            } catch (\Throwable) {
+                continue;
+            }
 
             /* The first stop is where the couple meets; travel there is not
-               part of the evening. Between stops it is. */
-            $minutes = $first ? 0 : ($travel?->minutes ?? 0);
+               part of the evening. Between stops a missing estimate is not
+               treated as a verified zero-minute hop. */
+            if (! $first && $travel === null) {
+                continue;
+            }
+            $minutes = $first ? 0 : $travel->minutes;
 
             if ($role === 'nightcap' && $minutes > (int) $config['max_nightcap_travel_minutes']) {
                 continue;
@@ -290,15 +299,8 @@ class DateNightPlanner
 
             /* Open for the whole visit at that hour on that day. Unknown
                hours are let through and scored down, as everywhere else. */
-            $open = $candidate->openingHours->isOpenAt($start);
-            if ($open === false) {
+            if (! $this->schedule->hoursAllowFrom($candidate->openingHours, $start, $duration)) {
                 continue;
-            }
-            if ($open === true) {
-                $closes = $candidate->openingHours->closesAt($start);
-                if ($closes !== null && $end > $closes) {
-                    continue;
-                }
             }
 
             $scored = $this->scorer->score($candidate, $base->at($start, $position, new TimeWindow($start, $latest)));

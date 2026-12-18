@@ -8,6 +8,7 @@ import {
   useBuildItinerary,
   useCreateTrip,
   useJourney,
+  useAcknowledgeRepeats,
   usePlanReview,
   useRemoveTripItem,
   useReplan,
@@ -25,6 +26,7 @@ import { Sheet } from '../../src/components/Sheet';
 import { StatusPill } from '../../src/components/StatusPill';
 import { isEditableStop, StopSheet, type StopTarget, type StopView } from '../../src/components/StopSheet';
 import {
+  ASK_CLEARANCE,
   Button,
   Card,
   Divider,
@@ -77,6 +79,7 @@ export default function TripScreen() {
   const building = createTrip.isPending || generate.isPending;
 
   const review = usePlanReview(session.tripId);
+  const acknowledgeRepeats = useAcknowledgeRepeats(session.tripId);
   const updateItem = useUpdateTripItem();
   const removeItem = useRemoveTripItem();
   const restoreItem = useRestoreTripItem();
@@ -196,6 +199,7 @@ export default function TripScreen() {
         date: change.date,
         starts_at: change.starts_at,
         ...(change.acknowledge ? { acknowledge_unconfirmed_hours: true } : {}),
+        expected_revision: itinerary?.edit_revision,
         operation_id: newIdempotencyKey(),
       });
       closeStop();
@@ -213,6 +217,7 @@ export default function TripScreen() {
         itemId: stop.item.id,
         tripId: session.tripId,
         locked: !stop.item.locked,
+        expected_revision: itinerary?.edit_revision,
         operation_id: newIdempotencyKey(),
       });
       closeStop();
@@ -226,7 +231,11 @@ export default function TripScreen() {
     const { item } = stop;
 
     try {
-      const removed = await removeItem.mutateAsync({ itemId: item.id, tripId: session.tripId });
+      const removed = await removeItem.mutateAsync({
+        itemId: item.id,
+        tripId: session.tripId,
+        expected_revision: itinerary?.edit_revision,
+      });
       setUndo({
         token: removed.undo.token,
         title: item.title,
@@ -326,7 +335,7 @@ export default function TripScreen() {
           answers from exactly the travellers who skipped them — the reading
           was visible when we had one and unreachable when we did not. */}
       {journey ? (
-        <Gutter>
+        <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
           <SectionHeader
             title="What we understood"
             caption="From what you told us about this trip"
@@ -359,7 +368,7 @@ export default function TripScreen() {
       ) : null}
 
       {/* ── Fixed commitments ──────────────────────────────────────────── */}
-      <Gutter>
+      <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
         <SectionHeader title="Fixed commitments" action="Add" onAction={() => router.push('/anchors')} />
         {journey && journey.anchors.length === 0 ? (
           <Note icon={<Icon name="lock" size={16} color={colors.text.secondary} />}>
@@ -403,7 +412,7 @@ export default function TripScreen() {
       </Gutter>
 
       {/* ── Plan ───────────────────────────────────────────────────────── */}
-      <Gutter>
+      <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
         <SectionHeader
           title="Your plan"
           action={itinerary ? 'Rebuild' : undefined}
@@ -412,7 +421,7 @@ export default function TripScreen() {
       </Gutter>
 
       {undo ? (
-        <Gutter>
+        <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
           <View accessibilityLiveRegion="polite">
             <Card tone="warm">
               <Row justify="space-between" gap={space.sm} style={{ padding: space.sm, paddingLeft: space.md }}>
@@ -435,7 +444,7 @@ export default function TripScreen() {
       {isLoading ? <Loading /> : null}
 
       {!itinerary && !isLoading ? (
-        <Gutter>
+        <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
           <EmptyState
             title="Nothing built yet"
             body={
@@ -456,7 +465,7 @@ export default function TripScreen() {
       ) : null}
 
       {itinerary?.days.map((day) => (
-        <Gutter key={day.id} style={{ marginTop: space.lg }}>
+        <Gutter key={day.id} style={{ marginTop: space.lg, paddingRight: ASK_CLEARANCE }}>
           {/* Stacked, not beside the date: a free-day summary is a full
               sentence and overflowed the right edge when it shared the row. */}
           <View style={{ marginBottom: space.sm, gap: space.xs }}>
@@ -495,7 +504,7 @@ export default function TripScreen() {
       ))}
 
       {itinerary ? (
-        <Gutter style={{ marginTop: space.lg, gap: space.sm }}>
+        <Gutter style={{ marginTop: space.lg, gap: space.sm, paddingRight: ASK_CLEARANCE }}>
           <Button
             label="Share my plan"
             tone="secondary"
@@ -659,6 +668,23 @@ export default function TripScreen() {
                             onPress={() => {
                               setReviewOpen(false);
                               afterSheet(() => openStop(target, 'day'));
+                            }}
+                          />
+                        ) : null}
+                        {issue.reason === 'repeat_visit' ? (
+                          <Button
+                            label="Keep all visits"
+                            tone="secondary"
+                            size="small"
+                            loading={acknowledgeRepeats.isPending}
+                            onPress={async () => {
+                              const visits = Array.isArray(issue.evidence?.visits)
+                                ? (issue.evidence?.visits as { entry_id: string }[])
+                                : [];
+                              const ids = visits.map((visit) => visit.entry_id);
+                              if (ids.length === 0) return;
+                              const next = await acknowledgeRepeats.mutateAsync(ids);
+                              setPlanReview(next);
                             }}
                           />
                         ) : null}

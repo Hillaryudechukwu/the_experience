@@ -40,6 +40,7 @@ class ItineraryPlanner
         private readonly CandidateBuilder $candidateBuilder,
         private readonly ExperienceScorer $scorer,
         private readonly RoutingProvider $routing,
+        private readonly ScheduleEvaluator $schedule,
     ) {}
 
     public function generate(Actor $actor, Trip $trip, array $options = []): Itinerary
@@ -54,18 +55,34 @@ class ItineraryPlanner
 
         $plans = [];
         $booked = $this->bookedItems($actor, $journey, $dates);
+        $protected = $this->protectedItems($trip, $dates);
 
         /* A ticket already bought is in the plan as itself, never suggested
            again an hour later as if it were still a choice. */
-        $placed = array_values(array_filter(array_column(array_merge([], ...array_values($booked)), 'experience_id')));
+        $placed = array_values(array_filter(array_column(array_merge([], ...array_values($booked), ...array_values($protected)), 'experience_id')));
+        $repeatAllowance = $this->repeatAllowance($trip);
+        foreach ($protected as $held) {
+            foreach ($held as $item) {
+                $id = (string) ($item['experience_id'] ?? '');
+                if ($id !== '' && ($repeatAllowance[$id] ?? $repeatAllowance[strtolower($id)] ?? 0) > 0) {
+                    $key = array_key_exists($id, $repeatAllowance) ? $id : strtolower($id);
+                    $repeatAllowance[$key]--;
+                }
+            }
+        }
 
         foreach ($dates as $date) {
-            $plan = $this->planDay($journey, $date, $baseContext, $placed, $options, $booked[$date->toDateString()] ?? []);
+            $held = array_merge($booked[$date->toDateString()] ?? [], $protected[$date->toDateString()] ?? []);
+            $plan = $this->planDay($journey, $date, $baseContext, $placed, $options, $held, $repeatAllowance);
             $plans[] = $plan;
 
             foreach ($plan->items as $item) {
                 if ($item['kind'] === 'experience') {
+                    $already = in_array($item['experience_id'], $placed, true);
                     $placed[] = $item['experience_id'];
+                    if ($already && ($repeatAllowance[$item['experience_id']] ?? 0) > 0) {
+                        $repeatAllowance[$item['experience_id']]--;
+                    }
                 }
             }
         }
@@ -81,6 +98,7 @@ class ItineraryPlanner
         array $alreadyPlaced,
         array $options,
         array $booked = [],
+        array $repeatAllowance = [],
     ): DayPlan {
         $plan = new DayPlan($date);
         $timezone = $journey->destination->timezone;
@@ -108,7 +126,7 @@ class ItineraryPlanner
 
         foreach ($booked as $booking) {
             $plan->add([
-                'kind' => 'anchor',
+                'kind' => ($booking['kind'] ?? 'anchor'),
                 'experience_id' => $booking['experience_id'],
                 'journey_anchor_id' => null,
                 'title' => $booking['title'],
@@ -116,10 +134,11 @@ class ItineraryPlanner
                 'ends_at' => $booking['ends_at'],
                 'locked' => true,
                 'score' => null,
-                'reason' => 'Booked',
+                'reason' => $booking['reason'] ?? 'Booked',
                 'travel_minutes_from_previous' => 0,
                 'travel_mode' => null,
-                'meta' => ['booking_reference' => $booking['reference']],
+                'booking_id' => $booking['booking_id'] ?? null,
+                'meta' => ['booking_reference' => $booking['reference'] ?? null],
             ]);
         }
 
@@ -141,7 +160,8 @@ class ItineraryPlanner
 
         $pool = array_values(array_filter(
             $pool,
-            fn (ExperienceCandidate $c) => ! in_array($c->experience->id, $alreadyPlaced, true),
+            fn (ExperienceCandidate $c) => ! in_array($c->experience->id, $alreadyPlaced, true)
+                || ($repeatAllowance[$c->experience->id] ?? $repeatAllowance[strtolower((string) $c->experience->id)] ?? 0) > 0,
         ));
 
         /* A viewpoint that is only worth it at sunset must not be spent at
@@ -286,9 +306,15 @@ class ItineraryPlanner
                 continue;
             }
 
-            $travel = $position === null
-                ? 0
-                : $this->routing->estimate($position, $candidate->point, $context->walkingTolerance)->minutes;
+            try {
+                $travel = $position === null
+                    ? 0
+                    : $this->routing->estimate($position, $candidate->point, $context->walkingTolerance)->minutes;
+            } catch (\Throwable) {
+                /* Missing travel is unknown. Do not place the stop as if the
+                   route were a verified zero-minute hop. */
+                continue;
+            }
 
             $start = $remaining->start->addMinutes($travel);
             $end = $start->addMinutes($candidate->experience->expected_duration_minutes);
@@ -297,16 +323,10 @@ class ItineraryPlanner
                 continue;
             }
 
-            /* Must actually be open for the whole planned visit. */
-            $openAtStart = $candidate->openingHours->isOpenAt($start);
-            if ($openAtStart === false) {
+            /* Same hours decision as preview, add, move and review. Unknown
+               hours stay eligible; a hard hours failure does not. */
+            if (! $this->schedule->hoursAllowFrom($candidate->openingHours, $start, $candidate->experience->expected_duration_minutes)) {
                 continue;
-            }
-            if ($openAtStart === true) {
-                $closes = $candidate->openingHours->closesAt($start);
-                if ($closes !== null && $end > $closes) {
-                    continue;
-                }
             }
 
             if ($consecutiveHighEnergy >= $energyLimit && $candidate->experience->energy_level === 'high') {
@@ -552,6 +572,7 @@ class ItineraryPlanner
                         'travel_minutes_from_previous' => $item['travel_minutes_from_previous'],
                         'travel_mode' => $item['travel_mode'],
                         'locked' => $item['locked'],
+                        'booking_id' => $item['booking_id'] ?? null,
                         'score' => $item['score'],
                         'reason' => $item['reason'],
                         'sort' => $sort,
@@ -634,6 +655,63 @@ class ItineraryPlanner
         return $byDay;
     }
 
+    /**
+     * Locked visits and acknowledged repeats stay on a rebuild. The planner
+     * may rearrange the rest of the day around them.
+     *
+     * @param  list<CarbonImmutable>  $dates
+     * @return array<string, list<array<string, mixed>>>
+     */
+    private function protectedItems(Trip $trip, array $dates): array
+    {
+        $current = $trip->currentItinerary()?->load('days.items');
+        if ($current === null || $dates === []) {
+            return [];
+        }
+
+        $timezone = $trip->journey->destination->timezone ?? 'UTC';
+        $acks = $current->repeat_acknowledgements ?? [];
+        $acked = [];
+        foreach ($acks as $ids) {
+            foreach ((array) $ids as $id) {
+                $acked[(string) $id] = true;
+            }
+        }
+
+        $allowedDates = array_map(fn (CarbonImmutable $date) => $date->toDateString(), $dates);
+        $byDay = [];
+
+        foreach ($current->days as $day) {
+            $date = $day->date->toDateString();
+            if (! in_array($date, $allowedDates, true)) {
+                continue;
+            }
+            foreach ($day->items as $item) {
+                if ($item->kind !== 'experience') {
+                    continue;
+                }
+                if (! $item->locked && $item->booking_id === null && ! isset($acked[(string) $item->id])) {
+                    continue;
+                }
+
+                $start = CarbonImmutable::parse($item->starts_at)->setTimezone($timezone);
+                $end = CarbonImmutable::parse($item->ends_at)->setTimezone($timezone);
+                $byDay[$date][] = [
+                    'kind' => 'experience',
+                    'experience_id' => $item->experience_id,
+                    'title' => $item->title,
+                    'reference' => '',
+                    'reason' => $item->locked ? 'Kept because you locked this visit' : 'Kept as an intended repeat',
+                    'booking_id' => $item->booking_id,
+                    'starts_at' => $start,
+                    'ends_at' => $end,
+                ];
+            }
+        }
+
+        return $byDay;
+    }
+
     private function summarise(DayPlan $plan): string
     {
         $experiences = $plan->experienceCount();
@@ -648,6 +726,20 @@ class ItineraryPlanner
             $anchors === 0 => $planned,
             default => sprintf('%s around %d fixed commitment%s', $planned, $anchors, $anchors === 1 ? '' : 's'),
         };
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    private function repeatAllowance(Trip $trip): array
+    {
+        $acks = $trip->currentItinerary()?->repeat_acknowledgements ?? [];
+        $allow = [];
+        foreach ($acks as $experienceId => $ids) {
+            $allow[(string) $experienceId] = max(0, count((array) $ids) - 1);
+        }
+
+        return $allow;
     }
 
     /** @return list<CarbonImmutable> */

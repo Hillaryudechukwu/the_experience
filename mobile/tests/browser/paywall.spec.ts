@@ -80,6 +80,14 @@ test('root sends an unpaid onboarded traveller to the paywall', async ({ page })
   await expect(page.getByText(/WAYOA is £1\.99 a month/i)).toBeVisible();
 });
 
+test('an unpaid deep link to Plan stays on the paywall', async ({ page }) => {
+  await seedUnpaidOnboarded(page);
+  await page.goto('/trip');
+  await expect(page).toHaveURL(/\/paywall/);
+  await expect(page).toHaveURL(/next=%2Ftrip|next=\/trip/);
+  await expect(page.getByText(/WAYOA is £1\.99 a month/i)).toBeVisible();
+});
+
 test('paywall shows price, period, legal links and delete before any purchase', async ({ page }) => {
   await seedUnpaidOnboarded(page);
 

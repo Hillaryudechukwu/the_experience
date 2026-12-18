@@ -6,6 +6,7 @@ import { useBookings, useCancelBooking, type BookingSummary } from '../../src/ap
 import { Icon } from '../../src/components/Icon';
 import { StatusPill, type StatusKind } from '../../src/components/StatusPill';
 import {
+  ASK_CLEARANCE,
   Button,
   Card,
   Divider,
@@ -32,6 +33,8 @@ function pillFor(state: string): { kind: StatusKind; label: string } {
       return { kind: 'available', label: 'Finish on supplier site' };
     case 'processing':
       return { kind: 'available', label: 'Processing' };
+    case 'cancel_requested':
+      return { kind: 'available', label: 'Cancellation pending' };
     case 'cancelled':
     case 'refunded':
       return { kind: 'closed', label: 'Cancelled' };
@@ -85,13 +88,12 @@ function startTime(booking: BookingSummary): number {
 /** "Fri 9 Oct", or "Fri 9 Oct 2025" when it is not this year. */
 function bookingDay(iso: string): string {
   const date = new Date(iso);
-  const sameYear = date.getFullYear() === new Date().getFullYear();
 
   return date.toLocaleDateString('en-GB', {
     weekday: 'short',
     day: 'numeric',
     month: 'short',
-    ...(sameYear ? {} : { year: 'numeric' }),
+    year: 'numeric',
   });
 }
 
@@ -110,7 +112,7 @@ export default function Bookings() {
   if (!bookings || bookings.length === 0) {
     return (
       <Screen>
-        <Gutter style={{ paddingTop: space.sm }}>
+        <Gutter style={{ paddingTop: space.sm, paddingRight: ASK_CLEARANCE }}>
           <T variant="displayL">Bookings</T>
           <EmptyState
             title="No bookings yet"
@@ -137,7 +139,7 @@ export default function Bookings() {
       </Gutter>
 
       {upcoming.length > 0 ? (
-        <Gutter>
+        <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
           <SectionHeader title="Upcoming" />
           {upcoming.map((booking) => (
             <BookingCard key={booking.id} booking={booking} />
@@ -146,7 +148,7 @@ export default function Bookings() {
       ) : null}
 
       {past.length > 0 ? (
-        <Gutter>
+        <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
           <SectionHeader title="History" />
           {past.map((booking) => (
             <BookingCard key={booking.id} booking={booking} />
@@ -165,13 +167,30 @@ function BookingCard({ booking }: { booking: BookingSummary }) {
   const startsAt = startsAtOf(booking);
 
   const onCancel = () => {
-    confirmAction('Cancel this booking?', 'We will ask the supplier to cancel if they support it here.', {
+    const fee = booking.cancellation?.fee_minor;
+    const refund = booking.cancellation?.refund_minor;
+    const currency = booking.cancellation?.currency ?? 'GBP';
+    const money = (minor: number) =>
+      new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(minor / 100);
+    const terms =
+      fee != null && refund != null
+        ? `Fee ${money(fee)}. Expected refund ${money(refund)}.`
+        : 'We will ask the supplier to cancel if they support it here.';
+
+    confirmAction('Cancel this booking?', terms, {
       confirmLabel: 'Cancel booking',
       cancelLabel: 'Keep it',
       destructive: true,
       onConfirm: async () => {
         try {
           const result = await cancel.mutateAsync(booking.id);
+          if (result.pending) {
+            showAlert(
+              'Cancellation pending',
+              result.message ?? 'The supplier has not confirmed the cancellation yet.',
+            );
+            return;
+          }
           if (result.cancellable_here === false) {
             showAlert('Could not cancel here', result.message ?? 'Please cancel with the supplier.');
             return;
@@ -203,6 +222,12 @@ function BookingCard({ booking }: { booking: BookingSummary }) {
           </View>
           <StatusPill kind={pill.kind} label={pill.label} />
         </Row>
+
+        {booking.starts_at_label ? (
+          <T variant="small" color={colors.text.secondary}>
+            {booking.starts_at_label}
+          </T>
+        ) : null}
 
         {startsAt ? (
           <Row gap={space.sm} wrap>

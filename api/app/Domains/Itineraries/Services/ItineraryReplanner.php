@@ -12,6 +12,7 @@ use App\Domains\Trips\Models\Itinerary;
 use App\Domains\Trips\Models\ItineraryItem;
 use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Dynamic replanning (spec s8.3).
@@ -40,7 +41,7 @@ class ItineraryReplanner
             ];
         }
 
-        $locked = $this->lockedItems($current);
+        $locked = $this->lockedItems($trip, $current);
         $trigger = $options['trigger'] ?? $this->detectTrigger($trip, $current);
 
         $proposal = $this->planner->generate($actor, $trip, array_merge($options, [
@@ -54,7 +55,13 @@ class ItineraryReplanner
             fn (array $c) => $c['direction'] === 'removed' && in_array($c['item_id'], $locked, true),
         ));
 
-        $proposal->load('days.items.experience');
+        $proposal->load(['days.items.experience', 'trip.journey.destination']);
+        $proposal->update([
+            'repeat_acknowledgements' => app(RepeatAcknowledgementMap::class)->remap(
+                $current->loadMissing(['days.items', 'trip.journey.destination']),
+                $proposal,
+            ),
+        ]);
 
         /* Interactive replan (Plan tab) already shows the proposal. Push only
            for proactive weather checks, and only when something actually moved. */
@@ -131,16 +138,32 @@ class ItineraryReplanner
 
     public function accept(Trip $trip, Itinerary $proposal): Itinerary
     {
-        $trip->itineraries()->where('id', '!=', $proposal->id)->update(['is_current' => false]);
-        $proposal->update(['is_current' => true]);
+        return DB::transaction(function () use ($trip, $proposal) {
+            Trip::query()->whereKey($trip->getKey())->lockForUpdate()->firstOrFail();
+            $locked = Itinerary::query()->whereKey($proposal->getKey())->lockForUpdate()->firstOrFail();
+            abort_unless($locked->trip_id === $trip->id, 404);
 
-        return $proposal->fresh(['days.items']);
+            if (! $locked->is_current) {
+                $trip->itineraries()->where('is_current', true)->lockForUpdate()->get();
+                $trip->itineraries()->where('id', '!=', $locked->id)->update(['is_current' => false]);
+                $locked->update(['is_current' => true]);
+                /* Accepting a rebuild is a plan identity change. Bumping the
+                   edit revision makes stale clients that still hold the
+                   previous revision fail closed instead of writing into the
+                   newly current rows. */
+                $locked->increment('edit_revision');
+            }
+
+            return $locked->fresh(['days.items']);
+        });
     }
 
     /** @return list<string> ids of items the planner is not allowed to drop */
-    private function lockedItems(Itinerary $itinerary): array
+    private function lockedItems(Trip $trip, Itinerary $itinerary): array
     {
+        $actor = new Actor(userId: $trip->user_id, guestSessionId: $trip->guest_session_id);
         $bookedExperienceIds = Booking::query()
+            ->ownedBy($actor)
             ->whereIn('state', ['confirmed', 'partially_confirmed', 'processing'])
             ->with('items')
             ->get()
@@ -151,7 +174,7 @@ class ItineraryReplanner
         $locked = [];
         foreach ($itinerary->days as $day) {
             foreach ($day->items as $item) {
-                if ($item->locked || in_array($item->experience_id, $bookedExperienceIds, true)) {
+                if ($item->locked || $item->booking_id !== null || in_array($item->experience_id, $bookedExperienceIds, true)) {
                     $locked[] = $item->id;
                 }
             }

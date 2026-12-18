@@ -32,11 +32,36 @@ class IntentParserTest extends TestCase
         $this->assertTrue($intent['filters']['tonight']);
     }
 
+    public function test_a_named_museum_is_a_place_not_a_culture_filter(): void
+    {
+        $intent = app(IntentParser::class)->parse('Museum Siam', CarbonImmutable::parse('2026-12-18 09:00', 'Asia/Bangkok'));
+
+        $this->assertSame('museum siam', $intent['filters']['query']);
+        $this->assertArrayNotHasKey('categories', $intent['filters']);
+    }
+
+    public function test_a_local_script_query_is_kept_as_a_place_name(): void
+    {
+        $intent = app(IntentParser::class)->parse('พิพิธภัณฑ์', CarbonImmutable::parse('2026-12-18 09:00', 'Asia/Bangkok'));
+
+        $this->assertSame('พิพิธภัณฑ์', $intent['filters']['query']);
+        $this->assertArrayNotHasKey('categories', $intent['filters']);
+    }
+
     public function test_a_hungry_mood_is_not_echoed_as_something_hungry(): void
     {
         $intent = app(IntentParser::class)->parse("I'm hungry", CarbonImmutable::parse('2026-12-13 11:20', 'Europe/Lisbon'));
 
         $this->assertContains('somewhere to eat', $intent['echo']);
         $this->assertNotContains('something hungry', $intent['echo']);
+    }
+
+    public function test_somewhere_to_eat_stays_a_food_request(): void
+    {
+        $intent = app(IntentParser::class)->parse('somewhere to eat', CarbonImmutable::parse('2026-12-18 09:00', 'Europe/London'));
+
+        $this->assertContains('food_experience', $intent['filters']['categories']);
+        $this->assertSame('hungry', $intent['mood']);
+        $this->assertArrayNotHasKey('query', $intent['filters']);
     }
 }

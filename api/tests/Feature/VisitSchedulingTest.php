@@ -155,7 +155,7 @@ class VisitSchedulingTest extends TestCase
         $this->assertTrue($item->starts_at->equalTo($date->setTime(14, 0)));
     }
 
-    public function test_undo_restores_a_stop_the_validator_would_now_refuse_and_token_survives_refusals(): void
+    public function test_undo_revalidates_hours_and_keeps_the_token_when_restore_is_refused(): void
     {
         [$guest, $trip, $experience, $date] = $this->bangkokFixture([
             'fri' => [['09:00', '18:00']],
@@ -176,10 +176,15 @@ class VisitSchedulingTest extends TestCase
         $experience->place->update(['opening_hours' => ['fri' => [['08:00', '10:00']]]]);
 
         $this->postJson('/api/itinerary-items/restore', ['token' => $token], ['X-Guest-Token' => $guest->token])
-            ->assertCreated();
-        /* The token is spent once the stop is back: no duplicate. */
+            ->assertStatus(422);
+        $this->assertSame(0, ItineraryItem::query()->count());
+
+        $experience->place->update(['opening_hours' => ['fri' => [['09:00', '18:00']]]]);
         $this->postJson('/api/itinerary-items/restore', ['token' => $token], ['X-Guest-Token' => $guest->token])
-            ->assertStatus(409);
+            ->assertCreated();
+        /* A retry after a lost response returns the same restored stop. */
+        $this->postJson('/api/itinerary-items/restore', ['token' => $token], ['X-Guest-Token' => $guest->token])
+            ->assertCreated();
 
         $this->assertSame(1, ItineraryItem::query()->count());
     }

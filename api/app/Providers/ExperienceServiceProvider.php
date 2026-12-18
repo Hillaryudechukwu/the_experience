@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Domains\Places\Contracts\PlaceHoursSource;
+use App\Domains\Places\Services\GooglePlaceHoursSource;
 use App\Domains\ExternalSources\Contracts\CurrencyProvider;
 use App\Domains\ExternalSources\Contracts\EventProvider;
 use App\Domains\ExternalSources\Contracts\PlaceDataProvider;
@@ -119,6 +121,8 @@ class ExperienceServiceProvider extends ServiceProvider
                 $minReviews > 0 ? new GoogleFactsEnricher($minReviews) : null,
             );
         });
+
+        $this->app->singleton(PlaceHoursSource::class, fn ($app) => $app->make(GooglePlaceHoursSource::class));
 
         $this->app->singleton(CurrencyProvider::class, fn ($app) => $app->make(FrankfurterCurrencyProvider::class));
 

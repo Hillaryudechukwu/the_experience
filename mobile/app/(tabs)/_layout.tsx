@@ -1,12 +1,13 @@
 import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, Platform, Pressable, View, type ColorValue } from 'react-native';
-import { Tabs, useRouter } from 'expo-router';
+import { Redirect, Tabs, usePathname, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useEntitlement } from '../../src/api/hooks';
 import { BRAND } from '../../src/brand';
 import { Icon, type IconName } from '../../src/components/Icon';
-import { T } from '../../src/components/primitives';
+import { Loading, Screen, T } from '../../src/components/primitives';
 import { useChrome } from '../../src/store/chrome';
 import { elevation, motion, radius, space, useTheme } from '../../src/theme';
 
@@ -40,7 +41,24 @@ const TABS: { name: string; title: string; icon: IconName }[] = [
 export default function TabsLayout() {
   const colors = useTheme();
   const router = useRouter();
+  const pathname = usePathname();
   const insets = useSafeAreaInsets();
+  const { data: entitlement, isLoading, isFetching } = useEntitlement();
+
+  /* A deep link to Plan must not open the paid product while the server says
+     the month is inactive. The root gate only runs on /. */
+  if (isLoading || (entitlement === undefined && isFetching)) {
+    return (
+      <Screen scroll={false} contentStyle={{ justifyContent: 'center' }}>
+        <Loading />
+      </Screen>
+    );
+  }
+
+  if (entitlement?.can_use === false) {
+    const next = pathname && pathname !== '/' ? pathname : '/trip';
+    return <Redirect href={{ pathname: '/paywall', params: { next } }} />;
+  }
 
   /*
    * The icon and its label are drawn together, and the navigator's own label is

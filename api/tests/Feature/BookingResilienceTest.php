@@ -105,14 +105,22 @@ class BookingResilienceTest extends TestCase
 
         $response->assertSuccessful();
         $this->assertFalse($response->json('data.cancellable_here'));
-        $this->assertStringContainsString('still stands', (string) $response->json('data.message'));
+        $this->assertTrue((bool) $response->json('data.pending'));
+        $this->assertStringNotContainsString('Cancelled', (string) $response->json('data.message'));
 
         $booking->refresh();
         $this->assertSame(
-            BookingState::Confirmed,
+            BookingState::CancelRequested,
             $booking->state,
-            'A booking whose cancellation never reached the supplier is still confirmed.',
+            'An uncertain supplier outcome stays pending and is not reported as cancelled.',
         );
+
+        $retry = $this->postJson("/api/bookings/{$booking->id}/cancel", [], [
+            'X-Guest-Token' => $this->guestToken,
+        ]);
+        $retry->assertSuccessful();
+        $this->assertTrue((bool) $retry->json('data.pending'));
+        $this->assertSame(BookingState::CancelRequested, $booking->fresh()->state);
     }
 
     private function book(string $key)

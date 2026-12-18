@@ -129,6 +129,8 @@ Route::middleware(['guest.actor', 'throttle:api'])->group(function () {
         Route::get('experiences/{experience}', [ExperienceController::class, 'show']);
         Route::get('experiences/{experience}/availability', [ExperienceController::class, 'availability']);
         Route::get('experiences/{experience}/offers', [ExperienceController::class, 'offers']);
+        Route::post('experiences/{experience}/refresh-hours', [ExperienceController::class, 'refreshHours'])
+            ->middleware('throttle:20,1');
         Route::post('experiences/{experience}/save', [ExperienceController::class, 'save']);
         Route::delete('experiences/{experience}/save', [ExperienceController::class, 'unsave']);
         Route::post('experiences/{experience}/complete', [ExperienceController::class, 'complete']);
@@ -140,18 +142,22 @@ Route::middleware(['guest.actor', 'throttle:api'])->group(function () {
         Route::get('trips/{trip}/schedule-preview', [ItineraryItemController::class, 'schedulePreview']);
         Route::post('trips/{trip}/replan', [TripController::class, 'replan']);
         Route::post('trips/{trip}/review', [TripController::class, 'review']);
+        Route::post('trips/{trip}/review/repeats', [TripController::class, 'acknowledgeRepeats']);
         Route::post('trips/{trip}/itineraries/{itinerary}/accept', [TripController::class, 'acceptReplan']);
 
         Route::post('itineraries/{itinerary}/items', [ItineraryItemController::class, 'store']);
         Route::post('itineraries/{itinerary}/date-night', [ItineraryItemController::class, 'storeDateNight']);
         Route::patch('itinerary-items/{item}', [ItineraryItemController::class, 'update']);
+        Route::post('itinerary-items/{item}/replace', [ItineraryItemController::class, 'replace']);
         Route::delete('itinerary-items/{item}', [ItineraryItemController::class, 'destroy']);
         Route::post('itinerary-items/restore', [ItineraryItemController::class, 'restore']);
 
         Route::get('bookings', [BookingController::class, 'index']);
         Route::post('bookings', [BookingController::class, 'store']);
         Route::get('bookings/{booking}', [BookingController::class, 'show']);
+        Route::post('bookings/{booking}/cancellation-quote', [BookingController::class, 'quote']);
         Route::post('bookings/{booking}/cancel', [BookingController::class, 'cancel']);
+        Route::post('bookings/{booking}/cancellation-reconcile', [BookingController::class, 'reconcile']);
 
         Route::post('assistant/message', [AssistantController::class, 'message']);
         Route::get('assistant/conversations/{conversation}', [AssistantController::class, 'history']);

@@ -9,6 +9,7 @@ use App\Domains\Bookings\BookingState;
 use App\Domains\Bookings\Models\Booking;
 use App\Domains\Bookings\Models\IdempotencyKey;
 use App\Domains\ExternalSources\Contracts\ProviderCapability;
+use App\Domains\ExternalSources\Contracts\ReportsCancellationStatus;
 use App\Domains\ExternalSources\DTO\Availability;
 use App\Domains\ExternalSources\DTO\BookingRequest;
 use App\Domains\ExternalSources\DTO\BookingResult;
@@ -39,6 +40,7 @@ class BookingService
         private readonly IdempotencyGuard $idempotency,
         private readonly RecordBehaviouralEvent $events,
         private readonly SandboxAccess $sandbox,
+        private readonly CancellationQuote $quotes,
     ) {}
 
     public function create(Actor $actor, array $input): array
@@ -257,10 +259,42 @@ class BookingService
         return array_merge($result['response'], ['replayed' => $result['replayed']]);
     }
 
-    public function cancel(Actor $actor, Booking $booking, ?string $reason = null): array
+    public function quoteCancellation(Booking $booking): array
     {
+        return $this->quotes->issue($booking->loadMissing('items'));
+    }
+
+    public function cancel(Actor $actor, Booking $booking, ?string $reason = null, ?string $quoteHash = null): array
+    {
+        if ($booking->state === BookingState::Cancelled || $booking->state === BookingState::Refunded) {
+            return array_merge($this->payload($booking->fresh(['items'])), [
+                'cancellable_here' => true,
+                'refund_expected' => true,
+            ]);
+        }
+
         if ($booking->state->isTerminal()) {
             throw new DomainException('This booking can no longer be changed.');
+        }
+
+        /* A previous attempt is still unresolved: do not send a second remote
+           cancellation. Reconcile from the stored pending flag instead. */
+        if ($booking->state === BookingState::CancelRequested) {
+            return array_merge($this->payload($booking->fresh(['items'])), [
+                'cancellable_here' => false,
+                'pending' => true,
+                'message' => 'Cancellation is still being confirmed with the supplier. We will not send a second request.',
+            ]);
+        }
+
+        $check = $this->quotes->revalidate($booking->loadMissing('items'), $quoteHash);
+        if (! $check['ok']) {
+            return array_merge($this->payload($booking->fresh(['items'])), [
+                'cancellable_here' => false,
+                'code' => $check['code'],
+                'message' => $check['message'],
+                'quote' => $check['terms'],
+            ]);
         }
 
         $provider = $this->registry->get($booking->provider);
@@ -272,27 +306,16 @@ class BookingService
         if ($provider === null
             || ! in_array(ProviderCapability::CANCELLATION, $provider->capabilities(), true)
             || $booking->provider_booking_id === null) {
+            if ($booking->fresh()->state === BookingState::CancelRequested) {
+                $this->machine->transition($booking->fresh(), BookingState::Confirmed, 'system', 'Cancel with supplier');
+            }
+
             return array_merge($this->payload($booking->fresh(['items'])), [
                 'cancellable_here' => false,
                 'message' => 'This booking was paid for on the supplier\'s own site, so it has to be cancelled there.',
             ]);
         }
 
-        /*
-         * Asking has to happen before claiming.
-         *
-         * A confirmed booking is moved to CancelRequested above, because the
-         * state machine offers no other route out of Confirmed. If the
-         * supplier call then throws, the booking is left claiming a
-         * cancellation is under way when nothing was ever requested — and
-         * CancelRequested leads only to Cancelled or Confirmed, neither of
-         * which anything would do. The traveller stops watching a reservation
-         * that is still live, and turns up to nothing or is charged for a
-         * no-show.
-         *
-         * So the request is rolled back to Confirmed, which is exactly what
-         * that transition exists for.
-         */
         try {
             $result = $provider->cancelBooking($booking->provider_booking_id);
         } catch (Throwable $e) {
@@ -302,30 +325,75 @@ class BookingService
                 'message' => $e->getMessage(),
             ]);
 
-            if ($booking->fresh()->state === BookingState::CancelRequested) {
-                $this->machine->transition($booking, BookingState::Confirmed, 'system', 'Supplier unreachable');
-            }
+            $meta = $booking->fresh()->meta ?? [];
+            $meta['cancellation_pending'] = true;
+            $booking->fresh()->update(['meta' => $meta]);
 
             return array_merge($this->payload($booking->fresh(['items'])), [
                 'cancellable_here' => false,
-                'message' => 'We could not reach the supplier, so nothing was cancelled and your booking still stands. '
-                    .'Please try again shortly.',
+                'pending' => true,
+                'message' => 'We could not confirm the cancellation with the supplier. Nothing is marked cancelled yet, and we will not send a second request.',
             ]);
         }
 
         if (! $result->success) {
+            if ($booking->fresh()->state === BookingState::CancelRequested) {
+                $this->machine->transition($booking->fresh(), BookingState::Confirmed, 'system', 'Supplier refused cancellation');
+            }
+
             return array_merge($this->payload($booking->fresh(['items'])), [
                 'cancellable_here' => false,
                 'message' => $result->reason,
             ]);
         }
 
-        $this->machine->transition($booking, BookingState::Cancelled, 'provider', $reason);
+        $this->machine->transition($booking->fresh(), BookingState::Cancelled, 'provider', $reason);
 
         return array_merge($this->payload($booking->fresh(['items'])), [
             'cancellable_here' => true,
             'refund_expected' => $result->refundExpected,
+            'refund_minor' => $check['terms']['refund_minor'] ?? $result->refundAmountMinor,
+            'fee_minor' => $check['terms']['fee_minor'] ?? null,
         ]);
+    }
+
+    public function reconcileCancellation(Booking $booking): array
+    {
+        $booking->refresh();
+
+        if ($booking->state === BookingState::Cancelled) {
+            return $this->payload($booking->loadMissing('items'));
+        }
+
+        if ($booking->state !== BookingState::CancelRequested) {
+            return $this->payload($booking->loadMissing('items'));
+        }
+
+        $provider = $this->registry->get($booking->provider);
+        $confirmed = null;
+        if ($provider instanceof ReportsCancellationStatus && $booking->provider_booking_id !== null) {
+            $confirmed = $provider->cancellationConfirmed($booking->provider_booking_id);
+        }
+
+        if ($confirmed === true) {
+            $this->machine->transition($booking, BookingState::Cancelled, 'provider', 'Supplier confirmed cancellation');
+        } elseif ($confirmed === false) {
+            return array_merge($this->payload($booking->loadMissing('items')), [
+                'pending' => true,
+                'message' => 'The supplier has not confirmed this cancellation yet.',
+            ]);
+        } else {
+            return array_merge($this->payload($booking->loadMissing('items')), [
+                'pending' => true,
+                'message' => 'Cancellation is still being confirmed with the supplier.',
+            ]);
+        }
+
+        $meta = $booking->fresh()->meta ?? [];
+        unset($meta['cancellation_pending']);
+        $booking->fresh()->update(['meta' => $meta]);
+
+        return $this->payload($booking->fresh(['items']));
     }
 
     public function payload(Booking $booking, ?CarbonImmutable $now = null): array
@@ -338,13 +406,18 @@ class BookingService
             ->first();
         $startsAt = $firstStart ? CarbonImmutable::parse($firstStart) : null;
         $terminal = in_array($booking->state->value, ['cancelled', 'refunded', 'partially_refunded', 'failed'], true);
-        $upcoming = ! $terminal && ($startsAt === null || $startsAt->greaterThanOrEqualTo($now));
+        $undated = $startsAt === null && ! $terminal;
+        $upcoming = ! $terminal && ($undated || $startsAt->greaterThanOrEqualTo($now));
 
         $provider = $this->registry->get($booking->provider);
+        $terms = $this->quotes->terms($booking, $now);
         $canCancelHere = ! $booking->state->isTerminal()
+            && $booking->state !== BookingState::CancelRequested
             && $provider !== null
             && in_array(ProviderCapability::CANCELLATION, $provider->capabilities(), true)
-            && $booking->provider_booking_id !== null;
+            && $booking->provider_booking_id !== null
+            && $terms['cancellable']
+            && ! $undated;
 
         return [
             'id' => $booking->id,
@@ -359,15 +432,24 @@ class BookingService
             'failure_reason' => $booking->failure_reason,
             'bucket' => $upcoming ? 'upcoming' : 'history',
             'starts_at' => $startsAt?->toIso8601String(),
+            'starts_at_label' => $undated ? 'Date needs verification' : null,
+            'pending_cancellation' => $booking->state === BookingState::CancelRequested,
             'cancellation' => [
                 'eligible' => $canCancelHere && $upcoming,
                 'reason' => match (true) {
                     $terminal => 'This booking is no longer active.',
+                    $booking->state === BookingState::CancelRequested => 'Cancellation is still being confirmed with the supplier.',
+                    $undated => 'This booking has no confirmed date, so it cannot be cancelled here yet.',
                     ! $upcoming => 'Past bookings cannot be cancelled here.',
                     $provider === null || ! in_array(ProviderCapability::CANCELLATION, $provider->capabilities(), true) => 'Cancel with the supplier directly.',
                     $booking->provider_booking_id === null => 'There is no supplier booking to cancel yet.',
+                    ! $terms['cancellable'] => $terms['reason'],
                     default => null,
                 },
+                'fee_minor' => $terms['fee_minor'],
+                'refund_minor' => $terms['refund_minor'],
+                'currency' => $terms['currency'],
+                'cutoff_at' => $terms['cutoff_at'],
             ],
             'items' => $booking->items->map(fn ($item) => [
                 'id' => $item->id,
