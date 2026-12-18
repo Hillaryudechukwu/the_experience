@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api;
 
 use App\Domains\Analytics\Actions\RecordBehaviouralEvent;
+use App\Domains\Bookings\Models\IdempotencyKey;
+use App\Domains\Bookings\Services\IdempotencyGuard;
 use App\Domains\Experiences\Models\Experience;
+use App\Domains\Itineraries\Services\VisitWindowValidator;
 use App\Domains\Journeys\Models\JourneyAnchor;
 use App\Domains\Notifications\Services\NotificationEnqueuer;
+use App\Domains\Places\Services\OpeningHours;
 use App\Domains\Shared\ValueObjects\TimeWindow;
 use App\Domains\Trips\Models\Itinerary;
 use App\Domains\Trips\Models\ItineraryItem;
@@ -15,7 +19,9 @@ use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -24,6 +30,8 @@ class ItineraryItemController extends ApiController
     public function __construct(
         private readonly RecordBehaviouralEvent $events,
         private readonly NotificationEnqueuer $notifications,
+        private readonly VisitWindowValidator $visitWindows,
+        private readonly IdempotencyGuard $idempotency,
     ) {}
 
     public function store(Request $request, string $itinerary): JsonResponse
@@ -32,20 +40,79 @@ class ItineraryItemController extends ApiController
             'experience_id' => ['required', 'uuid', 'exists:experiences,id'],
             'date' => ['required', 'date'],
             'starts_at' => ['required', 'date'],
+            'acknowledge_unconfirmed_hours' => ['sometimes', 'boolean'],
+            'repeat_mode' => ['sometimes', Rule::in(['add_another', 'move_existing'])],
+            'move_item_id' => ['sometimes', 'nullable', 'uuid'],
+            'operation_id' => ['sometimes', 'string', 'max:120'],
         ]);
 
-        $model = Itinerary::with('trip.journey.destination', 'trip.journey.anchors', 'days')->findOrFail($itinerary);
+        $model = Itinerary::with('trip.journey.destination', 'trip.journey.anchors', 'days.items')->findOrFail($itinerary);
         $this->assertOwned($request, $model);
 
-        $item = $this->add(
-            $request,
-            $model,
-            Experience::findOrFail($data['experience_id']),
-            $data['date'],
-            $this->localStart($model, $data['starts_at'], $data['date']),
-            null,
-            'You added this',
-        );
+        $experience = Experience::with('place')->findOrFail($data['experience_id']);
+        $starts = $this->localStart($model, $data['starts_at'], $data['date']);
+
+        if ($replay = $this->replayedItem($this->operationKey($request, $data['operation_id'] ?? null), 'itinerary.item.add')) {
+            return response()->json(['data' => $this->present($replay)], 201);
+        }
+
+        $duplicate = $this->existingVisits($model, $experience->id);
+        if ($duplicate !== [] && ! isset($data['repeat_mode'])) {
+            return response()->json([
+                'code' => 'repeat_visit',
+                'message' => 'This place is already on your trip.',
+                'existing_visits' => $duplicate,
+                'options' => [
+                    ['action' => 'move_existing', 'label' => 'Move existing visit'],
+                    ['action' => 'add_another', 'label' => 'Add another visit'],
+                    ['action' => 'cancel', 'label' => 'Cancel'],
+                ],
+            ], 409);
+        }
+
+        $run = function () use ($request, $model, $experience, $data, $starts) {
+            if (($data['repeat_mode'] ?? null) === 'move_existing') {
+                $existing = ItineraryItem::query()
+                    ->whereIn('itinerary_day_id', $model->days()->select('id'))
+                    ->where('experience_id', $experience->id)
+                    ->when(isset($data['move_item_id']), fn ($q) => $q->where('id', $data['move_item_id']))
+                    ->orderBy('starts_at')
+                    ->first();
+
+                if ($existing === null) {
+                    abort(422, 'Could not find the existing visit to move.');
+                }
+
+                return $this->moveItem(
+                    $request,
+                    $existing->load('day.itinerary.trip.journey.destination', 'day.itinerary.trip.journey.anchors'),
+                    $data['date'],
+                    $starts,
+                    null,
+                    (bool) ($data['acknowledge_unconfirmed_hours'] ?? false),
+                );
+            }
+
+            return $this->add(
+                $request,
+                $model,
+                $experience,
+                $data['date'],
+                $starts,
+                null,
+                'You added this',
+                (bool) ($data['acknowledge_unconfirmed_hours'] ?? false),
+            );
+        };
+
+        $item = $this->once($request, $this->operationKey($request, $data['operation_id'] ?? null), 'itinerary.item.add', [
+            'itinerary' => $model->id,
+            'experience_id' => $data['experience_id'],
+            'date' => $data['date'],
+            'starts_at' => $starts->toIso8601String(),
+            'repeat_mode' => $data['repeat_mode'] ?? null,
+            'move_item_id' => $data['move_item_id'] ?? null,
+        ], $run);
 
         return response()->json(['data' => $this->present($item)], 201);
     }
@@ -61,6 +128,10 @@ class ItineraryItemController extends ApiController
             'date' => ['required', 'date'],
             /* Left out for a sunset place: the server knows when the sun sets. */
             'starts_at' => ['nullable', 'date'],
+            'acknowledge_unconfirmed_hours' => ['sometimes', 'boolean'],
+            'repeat_mode' => ['sometimes', Rule::in(['add_another', 'move_existing'])],
+            'move_item_id' => ['sometimes', 'nullable', 'uuid'],
+            'operation_id' => ['sometimes', 'string', 'max:120'],
         ]);
 
         $model = Trip::with('journey.destination', 'journey.anchors')->ownedBy($this->actor($request))->findOrFail($trip);
@@ -72,34 +143,94 @@ class ItineraryItemController extends ApiController
             422,
             'That day is not part of this trip.',
         );
-        $experience = Experience::findOrFail($data['experience_id']);
+        $experience = Experience::with('place')->findOrFail($data['experience_id']);
 
-        /* Two taps at once must not each create a "current" plan, so the trip row is locked first. */
-        $item = DB::transaction(function () use ($request, $model, $experience, $data, $day) {
-            Trip::query()->whereKey($model->getKey())->lockForUpdate()->first();
+        if ($replay = $this->replayedItem($this->operationKey($request, $data['operation_id'] ?? null), 'itinerary.item.add_on_trip')) {
+            return response()->json(['data' => $this->present($replay)], 201);
+        }
 
-            $itinerary = $model->currentItinerary() ?? $model->itineraries()->create([
-                'version' => ((int) $model->itineraries()->max('version')) + 1,
-                'generated_at' => CarbonImmutable::now(),
-                'engine_version' => config('experience.itinerary.engine_version'),
-                'objective_value' => 0,
-                'diagnostics' => ['source' => 'added'],
-                'is_current' => true,
-            ]);
-            $itinerary->setRelation('trip', $model);
+        $current = $model->currentItinerary();
+        if ($current !== null) {
+            $current->load('days.items');
+            $duplicate = $this->existingVisits($current, $experience->id);
+            if ($duplicate !== [] && ! isset($data['repeat_mode'])) {
+                return response()->json([
+                    'code' => 'repeat_visit',
+                    'message' => 'This place is already on your trip.',
+                    'existing_visits' => $duplicate,
+                    'options' => [
+                        ['action' => 'move_existing', 'label' => 'Move existing visit'],
+                        ['action' => 'add_another', 'label' => 'Add another visit'],
+                        ['action' => 'cancel', 'label' => 'Cancel'],
+                    ],
+                ], 409);
+            }
+        }
 
-            return $this->add(
-                $request,
-                $itinerary,
-                $experience,
-                $day,
-                isset($data['starts_at'])
+        $run = function () use ($request, $model, $experience, $data, $day) {
+            /* Two taps at once must not each create a "current" plan, so the trip row is locked first. */
+            return DB::transaction(function () use ($request, $model, $experience, $data, $day) {
+                Trip::query()->whereKey($model->getKey())->lockForUpdate()->first();
+
+                $itinerary = $model->currentItinerary() ?? $model->itineraries()->create([
+                    'version' => ((int) $model->itineraries()->max('version')) + 1,
+                    'generated_at' => CarbonImmutable::now(),
+                    'engine_version' => config('experience.itinerary.engine_version'),
+                    'objective_value' => 0,
+                    'diagnostics' => ['source' => 'added'],
+                    'is_current' => true,
+                ]);
+                $itinerary->setRelation('trip', $model);
+                $itinerary->loadMissing('days.items', 'trip.journey.destination', 'trip.journey.anchors');
+
+                $starts = isset($data['starts_at'])
                     ? $this->localStart($itinerary, $data['starts_at'], $day)
-                    : $this->laterStart($itinerary, $experience, $day),
-                null,
-                'You added this',
-            );
-        });
+                    : $this->laterStart($itinerary, $experience, $day);
+
+                if (($data['repeat_mode'] ?? null) === 'move_existing') {
+                    $existing = ItineraryItem::query()
+                        ->whereIn('itinerary_day_id', $itinerary->days()->select('id'))
+                        ->where('experience_id', $experience->id)
+                        ->when(isset($data['move_item_id']), fn ($q) => $q->where('id', $data['move_item_id']))
+                        ->orderBy('starts_at')
+                        ->first();
+
+                    if ($existing === null) {
+                        abort(422, 'Could not find the existing visit to move.');
+                    }
+
+                    return $this->moveItem(
+                        $request,
+                        $existing->load('day.itinerary.trip.journey.destination', 'day.itinerary.trip.journey.anchors'),
+                        $day,
+                        $starts,
+                        null,
+                        (bool) ($data['acknowledge_unconfirmed_hours'] ?? false),
+                    );
+                }
+
+                return $this->add(
+                    $request,
+                    $itinerary,
+                    $experience,
+                    $day,
+                    $starts,
+                    null,
+                    'You added this',
+                    (bool) ($data['acknowledge_unconfirmed_hours'] ?? false),
+                );
+            });
+        };
+
+        $startsHint = isset($data['starts_at']) ? $data['starts_at'] : 'auto';
+        $item = $this->once($request, $this->operationKey($request, $data['operation_id'] ?? null), 'itinerary.item.add_on_trip', [
+            'trip' => $model->id,
+            'experience_id' => $data['experience_id'],
+            'date' => $day,
+            'starts_at' => $startsHint,
+            'repeat_mode' => $data['repeat_mode'] ?? null,
+            'move_item_id' => $data['move_item_id'] ?? null,
+        ], $run);
 
         return response()->json(['data' => $this->present($item)], 201);
     }
@@ -168,13 +299,16 @@ class ItineraryItemController extends ApiController
 
     public function update(Request $request, string $item): JsonResponse
     {
-        $model = ItineraryItem::with('day.itinerary.trip.journey.anchors', 'day.itinerary.trip.journey.destination')->findOrFail($item);
+        $model = ItineraryItem::with('day.itinerary.trip.journey.anchors', 'day.itinerary.trip.journey.destination', 'experience.place')->findOrFail($item);
         $this->assertOwned($request, $model->day->itinerary);
 
         $data = $request->validate([
+            'date' => ['sometimes', 'date'],
             'starts_at' => ['sometimes', 'date'],
             'ends_at' => ['sometimes', 'date', 'after:starts_at'],
             'locked' => ['sometimes', 'boolean'],
+            'acknowledge_unconfirmed_hours' => ['sometimes', 'boolean'],
+            'operation_id' => ['sometimes', 'string', 'max:120'],
         ]);
 
         if ($model->kind === 'anchor') {
@@ -183,19 +317,95 @@ class ItineraryItemController extends ApiController
             ], 422);
         }
 
-        /* As when adding: a time with no offset is the city's, and stays on the item's day. */
-        $itinerary = $model->day->itinerary;
-        $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
-        $starts = isset($data['starts_at'])
-            ? $this->localStart($itinerary, $data['starts_at'], $model->day->date->toDateString())
-            : CarbonImmutable::parse($model->starts_at);
-        $ends = isset($data['ends_at']) ? CarbonImmutable::parse($data['ends_at'], $timezone) : CarbonImmutable::parse($model->ends_at);
+        $run = function () use ($request, $model, $data) {
+            $itinerary = $model->day->itinerary;
+            $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
+            $targetDate = isset($data['date'])
+                ? CarbonImmutable::parse($data['date'])->toDateString()
+                : $model->day->date->toDateString();
 
-        $this->assertNoAnchorClash($model->day->itinerary, new TimeWindow($starts, $ends));
+            $journey = $itinerary->trip->journey;
+            abort_if(
+                ($journey->starts_on !== null && $targetDate < $journey->starts_on->toDateString())
+                    || ($journey->ends_on !== null && $targetDate > $journey->ends_on->toDateString()),
+                422,
+                'That day is not part of this trip.',
+            );
 
-        $model->update(array_merge($data, ['starts_at' => $starts->utc(), 'ends_at' => $ends->utc(), 'times_in_utc' => true]));
+            $priorStart = CarbonImmutable::parse($model->starts_at)->setTimezone($timezone);
+            $starts = isset($data['starts_at'])
+                ? $this->localStart($itinerary, $data['starts_at'], $targetDate)
+                : CarbonImmutable::parse($targetDate, $timezone)->setTime(
+                    $priorStart->hour,
+                    $priorStart->minute,
+                    $priorStart->second,
+                );
 
-        return response()->json(['data' => $this->present($model->fresh())]);
+            $duration = (int) CarbonImmutable::parse($model->starts_at)->diffInMinutes(CarbonImmutable::parse($model->ends_at));
+            $ends = $starts->addMinutes(max(1, $duration));
+            if (isset($data['ends_at'])) {
+                /* Only the end's time of day is taken: it follows the start onto
+                   the target day, and past midnight when it is earlier than it. */
+                $given = CarbonImmutable::parse($data['ends_at'], $timezone)->setTimezone($timezone);
+                $ends = $starts->setTime($given->hour, $given->minute, $given->second);
+                if ($ends <= $starts) {
+                    $ends = $ends->addDay();
+                }
+            }
+
+            /* Locking or unlocking leaves the stop where it is, so there is
+               nothing to check: a stop at a place whose hours are unknown, or
+               one the planner placed, must still be lockable. */
+            $timesChanged = isset($data['date']) || isset($data['starts_at']) || isset($data['ends_at']);
+            if (! $timesChanged) {
+                if (array_key_exists('locked', $data)) {
+                    $model->update(['locked' => (bool) $data['locked']]);
+                }
+
+                return $model->fresh();
+            }
+
+            if ($model->experience_id !== null) {
+                $this->assertVisitWindow(
+                    $model->experience ?? Experience::with('place')->find($model->experience_id),
+                    $starts,
+                    (int) $starts->diffInMinutes($ends),
+                    (bool) ($data['acknowledge_unconfirmed_hours'] ?? false),
+                );
+            }
+
+            $this->assertNoAnchorClash($itinerary, new TimeWindow($starts, $ends));
+
+            if ($targetDate !== $model->day->date->toDateString()) {
+                return $this->moveItem(
+                    $request,
+                    $model,
+                    $targetDate,
+                    $starts,
+                    $ends,
+                    (bool) ($data['acknowledge_unconfirmed_hours'] ?? false),
+                );
+            }
+
+            $model->update([
+                'starts_at' => $starts->utc(),
+                'ends_at' => $ends->utc(),
+                'times_in_utc' => true,
+                'locked' => array_key_exists('locked', $data) ? (bool) $data['locked'] : $model->locked,
+            ]);
+
+            return $model->fresh();
+        };
+
+        $updated = $this->once($request, $this->operationKey($request, $data['operation_id'] ?? null), 'itinerary.item.update', [
+            'item' => $model->id,
+            'date' => $data['date'] ?? null,
+            'starts_at' => $data['starts_at'] ?? null,
+            'ends_at' => $data['ends_at'] ?? null,
+            'locked' => $data['locked'] ?? null,
+        ], $run);
+
+        return response()->json(['data' => $this->present($updated)]);
     }
 
     public function destroy(Request $request, string $item): JsonResponse
@@ -207,6 +417,21 @@ class ItineraryItemController extends ApiController
             return response()->json(['message' => 'This is a fixed commitment and cannot be removed here.'], 422);
         }
 
+        $snapshot = [
+            'id' => $model->id,
+            'itinerary_id' => $model->day->itinerary_id,
+            'date' => $model->day->date->toDateString(),
+            'kind' => $model->kind,
+            'experience_id' => $model->experience_id,
+            'title' => $model->title,
+            'starts_at' => $model->starts_at->toIso8601String(),
+            'ends_at' => $model->ends_at->toIso8601String(),
+            'reason' => $model->reason,
+            'sort' => $model->sort,
+            'locked' => $model->locked,
+            'plan_version' => $model->day->itinerary->version,
+        ];
+
         $this->events->record($this->actor($request), 'remove_from_itinerary', [
             'subject_type' => 'experience',
             'subject_id' => $model->experience_id,
@@ -215,7 +440,179 @@ class ItineraryItemController extends ApiController
         $model->delete();
         $this->notifications->withdrawDateNightReminder($model);
 
-        return response()->json(['status' => 'deleted']);
+        $token = (string) Str::uuid();
+        $actor = $this->actor($request);
+        Cache::put($this->undoCacheKey($actor->key(), $token), $snapshot, now()->addMinutes(5));
+
+        return response()->json([
+            'status' => 'deleted',
+            'undo' => [
+                'token' => $token,
+                'expires_at' => now()->addMinutes(5)->toIso8601String(),
+                'item' => $this->present($model),
+                'date' => $snapshot['date'],
+            ],
+        ]);
+    }
+
+    /** Restore a recently removed stop when the plan has not moved on. */
+    public function restore(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'token' => ['required', 'string'],
+        ]);
+
+        $actor = $this->actor($request);
+        $key = $this->undoCacheKey($actor->key(), $data['token']);
+        /* Read, not pulled: a refusal below (an anchor now in the way) must
+           leave the token usable until it expires. It is forgotten only once
+           the stop is back. */
+        $snapshot = Cache::get($key);
+
+        if (! is_array($snapshot)) {
+            return response()->json([
+                'message' => 'That undo is no longer available. The plan may have changed.',
+            ], 409);
+        }
+
+        $itinerary = Itinerary::with('trip.journey.destination', 'trip.journey.anchors', 'days')->findOrFail($snapshot['itinerary_id']);
+        $this->assertOwned($request, $itinerary);
+
+        /* A replan accepted since the removal makes another itinerary current
+           without changing this one's version, so both are checked: undo
+           must never write into a plan the traveller no longer sees. */
+        if (! $itinerary->is_current || (int) $itinerary->version !== (int) $snapshot['plan_version']) {
+            Cache::forget($key);
+
+            return response()->json([
+                'message' => 'The plan changed after this removal, so undo would overwrite later edits.',
+            ], 409);
+        }
+
+        /* A second tap on Undo, or a retry after a dropped response. */
+        if ($already = ItineraryItem::query()->find($snapshot['id'])) {
+            Cache::forget($key);
+
+            return response()->json(['data' => $this->present($already)], 201);
+        }
+
+        /* The stop goes back exactly where it was, so its opening hours are not
+           re-judged: a planner-placed stop the validator would now refuse must
+           still come back. Only a fixed commitment added since can block it. */
+        $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
+        $this->assertNoAnchorClash($itinerary, new TimeWindow(
+            CarbonImmutable::parse($snapshot['starts_at'])->setTimezone($timezone),
+            CarbonImmutable::parse($snapshot['ends_at'])->setTimezone($timezone),
+        ));
+
+        $day = $itinerary->days()->firstOrCreate(
+            ['date' => $snapshot['date']],
+            ['summary' => 'Added by you'],
+        );
+
+        $item = $day->items()->create([
+            'id' => $snapshot['id'],
+            'kind' => $snapshot['kind'],
+            'experience_id' => $snapshot['experience_id'],
+            'title' => $snapshot['title'],
+            'starts_at' => CarbonImmutable::parse($snapshot['starts_at'])->utc(),
+            'ends_at' => CarbonImmutable::parse($snapshot['ends_at'])->utc(),
+            'reason' => $snapshot['reason'],
+            'sort' => $snapshot['sort'],
+            'locked' => $snapshot['locked'],
+            'times_in_utc' => true,
+        ]);
+
+        Cache::forget($key);
+
+        return response()->json(['data' => $this->present($item)], 201);
+    }
+
+    /**
+     * Preview feasible slots for adding a place without writing the itinerary.
+     */
+    public function schedulePreview(Request $request, string $trip): JsonResponse
+    {
+        $data = $request->validate([
+            'experience_id' => ['required', 'uuid', 'exists:experiences,id'],
+            'date' => ['sometimes', 'date'],
+        ]);
+
+        $model = Trip::with('journey.destination', 'journey.anchors', 'itineraries.days.items')
+            ->ownedBy($this->actor($request))
+            ->findOrFail($trip);
+        $experience = Experience::with('place')->findOrFail($data['experience_id']);
+        $timezone = $model->journey->destination->timezone ?? 'UTC';
+        $journey = $model->journey;
+
+        $dates = [];
+        if ($journey->starts_on && $journey->ends_on) {
+            $cursor = CarbonImmutable::parse($journey->starts_on->toDateString(), $timezone);
+            $end = CarbonImmutable::parse($journey->ends_on->toDateString(), $timezone);
+            while ($cursor <= $end) {
+                $dates[] = $cursor->toDateString();
+                $cursor = $cursor->addDay();
+            }
+        } elseif (isset($data['date'])) {
+            $dates[] = CarbonImmutable::parse($data['date'])->toDateString();
+        }
+
+        $hours = new OpeningHours($experience->place?->opening_hours);
+        $duration = $this->visitMinutes($experience);
+        $existing = [];
+        $itinerary = $model->currentItinerary();
+        if ($itinerary !== null) {
+            $existing = $this->existingVisits($itinerary->loadMissing('days.items'), $experience->id);
+        }
+
+        $days = [];
+        foreach ($dates as $date) {
+            $local = CarbonImmutable::parse($date, $timezone);
+            $windows = $hours->isKnown() ? $hours->windowsOn($local) : [];
+            $suggestions = [];
+            $candidates = $windows !== []
+                ? array_map(fn ($window) => $window->start, $windows)
+                : [
+                    $local->setTime(10, 0),
+                    $local->setTime(14, 0),
+                    $local->setTime(18, 0),
+                ];
+
+            foreach ($candidates as $start) {
+                $result = $this->visitWindows->validate($hours, $start, $duration);
+                $suggestions[] = [
+                    'starts_at' => $start->toIso8601String(),
+                    'ends_at' => $start->addMinutes($duration)->toIso8601String(),
+                    'label' => $start->format('H:i'),
+                    'available' => $result['ok'] || $result['code'] === 'hours_unconfirmed',
+                    'reason' => $result['ok'] ? null : $result['message'],
+                    'code' => $result['code'],
+                    'acknowledge_required' => $result['acknowledge_required'],
+                ];
+            }
+
+            $days[] = [
+                'date' => $date,
+                'label' => $local->format('l j M'),
+                'hours_known' => $hours->isKnown(),
+                'open_intervals' => array_map(
+                    fn ($window) => ['open' => $window->start->format('H:i'), 'close' => $window->end->format('H:i')],
+                    $windows,
+                ),
+                'suggestions' => $suggestions,
+            ];
+        }
+
+        return response()->json([
+            'data' => [
+                'experience_id' => $experience->id,
+                'title' => $experience->title,
+                'timezone' => $timezone,
+                'duration_minutes' => $duration,
+                'existing_visits' => $existing,
+                'days' => $days,
+            ],
+        ]);
     }
 
     /**
@@ -265,9 +662,12 @@ class ItineraryItemController extends ApiController
         CarbonImmutable $starts,
         ?CarbonImmutable $ends,
         string $reason,
+        bool $acknowledgeUnconfirmedHours = false,
     ): ItineraryItem {
-        $ends ??= $starts->addMinutes($experience->expected_duration_minutes);
+        $ends ??= $starts->addMinutes($this->visitMinutes($experience));
+        $duration = max(1, (int) $starts->diffInMinutes($ends));
 
+        $this->assertVisitWindow($experience, $starts, $duration, $acknowledgeUnconfirmedHours);
         $this->assertNoAnchorClash($itinerary, new TimeWindow($starts, $ends));
 
         $day = $itinerary->days()->firstOrCreate(
@@ -284,6 +684,7 @@ class ItineraryItemController extends ApiController
             'ends_at' => $ends->utc(),
             'reason' => $reason,
             'sort' => $day->items()->count(),
+            'times_in_utc' => true,
         ]);
 
         $this->events->record($this->actor($request), 'add_to_itinerary', [
@@ -292,6 +693,175 @@ class ItineraryItemController extends ApiController
         ]);
 
         return $item;
+    }
+
+    private function moveItem(
+        Request $request,
+        ItineraryItem $model,
+        string $date,
+        CarbonImmutable $starts,
+        ?CarbonImmutable $ends,
+        bool $acknowledgeUnconfirmedHours,
+    ): ItineraryItem {
+        $itinerary = $model->day->itinerary;
+        $ends ??= $starts->addMinutes(max(1, (int) CarbonImmutable::parse($model->starts_at)->diffInMinutes(CarbonImmutable::parse($model->ends_at))));
+        $experience = $model->experience_id
+            ? ($model->experience ?? Experience::with('place')->find($model->experience_id))
+            : null;
+
+        if ($experience !== null) {
+            $this->assertVisitWindow(
+                $experience,
+                $starts,
+                max(1, (int) $starts->diffInMinutes($ends)),
+                $acknowledgeUnconfirmedHours,
+            );
+        }
+
+        $this->assertNoAnchorClash($itinerary, new TimeWindow($starts, $ends));
+
+        return DB::transaction(function () use ($model, $itinerary, $date, $starts, $ends) {
+            $day = $itinerary->days()->firstOrCreate(
+                ['date' => CarbonImmutable::parse($date)->toDateString()],
+                ['summary' => 'Added by you'],
+            );
+
+            $model->update([
+                'itinerary_day_id' => $day->id,
+                'starts_at' => $starts->utc(),
+                'ends_at' => $ends->utc(),
+                'times_in_utc' => true,
+                'sort' => $day->items()->where('id', '!=', $model->id)->count(),
+            ]);
+
+            return $model->fresh();
+        });
+    }
+
+    private function assertVisitWindow(
+        ?Experience $experience,
+        CarbonImmutable $starts,
+        int $durationMinutes,
+        bool $acknowledgeUnconfirmedHours,
+    ): void {
+        if ($experience === null) {
+            return;
+        }
+
+        $experience->loadMissing('place');
+        $result = $this->visitWindows->validate(
+            new OpeningHours($experience->place?->opening_hours),
+            $starts,
+            $durationMinutes,
+        );
+
+        if ($result['ok']) {
+            return;
+        }
+
+        if ($result['code'] === 'hours_unconfirmed' && $acknowledgeUnconfirmedHours) {
+            return;
+        }
+
+        abort(422, $result['message']);
+    }
+
+    /**
+     * @return list<array{entry_id: string, date: string, starts_at: string, title: string}>
+     */
+    private function existingVisits(Itinerary $itinerary, string $experienceId): array
+    {
+        $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
+
+        return $itinerary->days
+            ->flatMap(fn ($day) => $day->items->map(fn (ItineraryItem $item) => [$day, $item]))
+            ->filter(fn (array $pair) => $pair[1]->experience_id === $experienceId && $pair[1]->kind === 'experience')
+            ->map(function (array $pair) use ($timezone) {
+                [$day, $item] = $pair;
+
+                return [
+                    'entry_id' => $item->id,
+                    'date' => $day->date->toDateString(),
+                    'starts_at' => CarbonImmutable::parse($item->starts_at)->setTimezone($timezone)->toIso8601String(),
+                    'title' => $item->title,
+                ];
+            })
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @param  callable(): ItineraryItem  $operation
+     */
+    private function once(Request $request, ?string $operationId, string $scope, array $body, callable $operation): ItineraryItem
+    {
+        if ($operationId === null || $operationId === '') {
+            return $operation();
+        }
+
+        $result = $this->idempotency->run($scope, $operationId, $body, function () use ($operation) {
+            $item = $operation();
+
+            return $this->present($item);
+        });
+
+        if (! empty($result['replayed'])) {
+            $id = $result['response']['id'] ?? null;
+            if (is_string($id)) {
+                return ItineraryItem::findOrFail($id);
+            }
+        }
+
+        $id = $result['response']['id'] ?? null;
+
+        return is_string($id) ? ItineraryItem::findOrFail($id) : $operation();
+    }
+
+    /**
+     * How long a visit is planned for. The preview and the add both use this,
+     * so a slot shown as fitting is checked for the same length on add.
+     */
+    private function visitMinutes(Experience $experience): int
+    {
+        $minutes = (int) $experience->expected_duration_minutes;
+
+        return $minutes > 0 ? $minutes : 60;
+    }
+
+    /**
+     * The client's operation id, made the caller's own: two travellers who
+     * happen to send the same id must never replay each other's stops. Hashed
+     * so it fits the key column whatever the id's length.
+     */
+    private function operationKey(Request $request, ?string $operationId): ?string
+    {
+        if ($operationId === null || $operationId === '') {
+            return null;
+        }
+
+        return hash('sha256', $this->actor($request)->key().'|'.$operationId);
+    }
+
+    private function undoCacheKey(string $actorKey, string $token): string
+    {
+        return 'itinerary.undo:'.$actorKey.':'.$token;
+    }
+
+    private function replayedItem(?string $operationId, string $scope): ?ItineraryItem
+    {
+        if ($operationId === null || $operationId === '') {
+            return null;
+        }
+
+        $existing = IdempotencyKey::query()
+            ->where('scope', $scope)
+            ->where('key', $operationId)
+            ->where('status', 'completed')
+            ->first();
+
+        $id = is_array($existing?->response) ? ($existing->response['id'] ?? null) : null;
+
+        return is_string($id) ? ItineraryItem::query()->find($id) : null;
     }
 
     /**

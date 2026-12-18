@@ -1,21 +1,29 @@
-import React, { useState } from 'react';
-import { Pressable, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Platform, Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import {
+  newIdempotencyKey,
   useAcceptReplan,
   useBuildItinerary,
   useCreateTrip,
   useJourney,
+  usePlanReview,
+  useRemoveTripItem,
   useReplan,
+  useRestoreTripItem,
   useTrip,
+  useUpdateTripItem,
   recordEvents,
+  type PlanReview,
   type ReplanResult,
 } from '../../src/api/hooks';
 import type { ItineraryItem } from '../../src/api/types';
+import { stayDates, weekdayOf } from '../../src/components/AddToPlanSheet';
 import { Icon } from '../../src/components/Icon';
 import { Sheet } from '../../src/components/Sheet';
 import { StatusPill } from '../../src/components/StatusPill';
+import { isEditableStop, StopSheet, type StopTarget, type StopView } from '../../src/components/StopSheet';
 import {
   Button,
   Card,
@@ -34,6 +42,7 @@ import {
   buildPlanCtaLabel,
   clock,
   dayLabel,
+  isoDate,
   stayDayCount,
   stayRangeLabel,
   titleCase,
@@ -67,7 +76,32 @@ export default function TripScreen() {
      request would create a second trip. */
   const building = createTrip.isPending || generate.isPending;
 
+  const review = usePlanReview(session.tripId);
+  const updateItem = useUpdateTripItem();
+  const removeItem = useRemoveTripItem();
+  const restoreItem = useRestoreTripItem();
+
   const [proposal, setProposal] = useState<ReplanResult | null>(null);
+  /* What the check said, shown ahead of any replan. `reviewError` is separate
+     from `planReview` on purpose: a check that did not run must never be read
+     as a check that found nothing. */
+  const [planReview, setPlanReview] = useState<PlanReview | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [stop, setStop] = useState<StopTarget | null>(null);
+  const [stopView, setStopView] = useState<StopView>('menu');
+  const [stopError, setStopError] = useState<string | null>(null);
+  const [undo, setUndo] = useState<{ token: string; title: string; expiresAt: number } | null>(null);
+
+  /* The undo offer lapses with the server's token. */
+  useEffect(() => {
+    if (!undo) return;
+
+    const wait = Math.min(Math.max(0, undo.expiresAt - Date.now()), 5 * 60_000);
+    const timer = setTimeout(() => setUndo(null), wait);
+
+    return () => clearTimeout(timer);
+  }, [undo]);
 
   if (!session.journeyId) {
     return (
@@ -108,7 +142,131 @@ export default function TripScreen() {
     }
   };
 
+  /* Check the saved plan first. Issues are shown before anything is replanned;
+     a clean (or merely incomplete) check carries on to the replan as before,
+     and a check that failed stops here rather than imply all is well. */
+  const askForReview = async () => {
+    setReviewError(null);
+    setPlanReview(null);
+
+    let result: PlanReview;
+    try {
+      result = await review.mutateAsync();
+    } catch (cause) {
+      setReviewError(cause instanceof Error ? cause.message : 'The connection dropped. Try again.');
+      setReviewOpen(true);
+      return;
+    }
+
+    setPlanReview(result);
+    if (result.issues.length > 0) {
+      setReviewOpen(true);
+      return;
+    }
+
+    await askForReplan();
+  };
+
+  /* A modal presented while another dismisses is dropped on iOS. */
+  const afterSheet = (next: () => void) => {
+    if (Platform.OS === 'ios') setTimeout(next, 450);
+    else next();
+  };
+
+  const closeStop = () => {
+    setStop(null);
+    setStopView('menu');
+    setStopError(null);
+  };
+
+  const openStop = (target: StopTarget, view: StopView = 'menu') => {
+    setStopError(null);
+    setStopView(view);
+    setStop(target);
+  };
+
+  const saveStop = async (change: { date: string; starts_at: string; acknowledge: boolean }) => {
+    if (!stop) return;
+    setStopError(null);
+
+    try {
+      await updateItem.mutateAsync({
+        itemId: stop.item.id,
+        tripId: session.tripId,
+        date: change.date,
+        starts_at: change.starts_at,
+        ...(change.acknowledge ? { acknowledge_unconfirmed_hours: true } : {}),
+        operation_id: newIdempotencyKey(),
+      });
+      closeStop();
+    } catch (cause) {
+      setStopError(cause instanceof Error ? cause.message : 'Could not change that. Try again.');
+    }
+  };
+
+  const toggleLock = async () => {
+    if (!stop) return;
+    setStopError(null);
+
+    try {
+      await updateItem.mutateAsync({
+        itemId: stop.item.id,
+        tripId: session.tripId,
+        locked: !stop.item.locked,
+        operation_id: newIdempotencyKey(),
+      });
+      closeStop();
+    } catch (cause) {
+      setStopError(cause instanceof Error ? cause.message : 'Could not change that. Try again.');
+    }
+  };
+
+  const removeStop = async () => {
+    if (!stop) return;
+    const { item } = stop;
+
+    try {
+      const removed = await removeItem.mutateAsync({ itemId: item.id, tripId: session.tripId });
+      setUndo({
+        token: removed.undo.token,
+        title: item.title,
+        expiresAt: new Date(removed.undo.expires_at).getTime(),
+      });
+      closeStop();
+    } catch {
+      /* useRemoveTripItem already alerts */
+    }
+  };
+
+  const undoRemove = async () => {
+    if (!undo) return;
+    const { token } = undo;
+
+    try {
+      await restoreItem.mutateAsync({ token, tripId: session.tripId });
+    } catch {
+      /* useRestoreTripItem already alerts. The server keeps the token after a refusal, but the plan has moved on by then, so the offer is withdrawn. */
+    } finally {
+      setUndo(null);
+    }
+  };
+
+  const stopFor = (entryId: string): StopTarget | null => {
+    for (const day of trip?.itinerary?.days ?? []) {
+      const item = day.items.find((candidate) => candidate.id === entryId);
+      if (item) return { item, date: day.date };
+    }
+
+    return null;
+  };
+
   const itinerary = trip?.itinerary;
+  const planDates = Array.from(
+    new Set([
+      ...stayDates(journey?.starts_on, journey?.ends_on, isoDate(new Date(), tz)),
+      ...(itinerary?.days.map((day) => day.date) ?? []),
+    ]),
+  ).sort();
   const days = stayDayCount(journey?.starts_on, journey?.ends_on);
   const multiDay = days !== null && days > 1;
 
@@ -253,6 +411,27 @@ export default function TripScreen() {
         />
       </Gutter>
 
+      {undo ? (
+        <Gutter>
+          <View accessibilityLiveRegion="polite">
+            <Card tone="warm">
+              <Row justify="space-between" gap={space.sm} style={{ padding: space.sm, paddingLeft: space.md }}>
+                <T variant="small" style={{ flex: 1 }} numberOfLines={2}>
+                  Removed {undo.title}
+                </T>
+                <Button
+                  label={restoreItem.isPending ? 'Restoring…' : 'Undo'}
+                  size="small"
+                  tone="secondary"
+                  disabled={restoreItem.isPending}
+                  onPress={undoRemove}
+                />
+              </Row>
+            </Card>
+          </View>
+        </Gutter>
+      ) : null}
+
       {isLoading ? <Loading /> : null}
 
       {!itinerary && !isLoading ? (
@@ -282,6 +461,9 @@ export default function TripScreen() {
               sentence and overflowed the right edge when it shared the row. */}
           <View style={{ marginBottom: space.sm, gap: space.xs }}>
             <T variant="h2">{dayLabel(day.date, tz)}</T>
+            <T variant="smallStrong" color={colors.text.secondary}>
+              {day.items.length} {day.items.length === 1 ? 'stop' : 'stops'}
+            </T>
             {day.summary ? (
               <T variant="caption" color={colors.text.tertiary}>
                 {day.summary}
@@ -291,6 +473,11 @@ export default function TripScreen() {
 
           <Card>
             <View style={{ padding: space.md }}>
+              {day.items.length === 0 ? (
+                <T variant="small" color={colors.text.secondary}>
+                  Nothing planned for this day.
+                </T>
+              ) : null}
               {day.items.map((item, index) => (
                 <TimelineRow
                   key={item.id}
@@ -299,6 +486,7 @@ export default function TripScreen() {
                   first={index === 0}
                   last={index === day.items.length - 1}
                   onOpen={() => item.experience && router.push(`/experience/${item.experience.id}`)}
+                  onEdit={isEditableStop(item) ? () => openStop({ item, date: day.date }) : undefined}
                 />
               ))}
             </View>
@@ -329,10 +517,10 @@ export default function TripScreen() {
             }}
           />
           <Button
-            label={replan.isPending ? 'Checking…' : 'Should I change anything?'}
+            label={review.isPending || replan.isPending ? 'Checking…' : 'Should I change anything?'}
             tone="secondary"
-            onPress={askForReplan}
-            loading={replan.isPending}
+            onPress={askForReview}
+            loading={review.isPending || replan.isPending}
           />
           <T variant="caption" color={colors.text.tertiary} align="center" style={{ marginTop: space.sm }}>
             Version {itinerary.version} · {itinerary.engine_version}
@@ -344,6 +532,12 @@ export default function TripScreen() {
       <Sheet visible={!!proposal} onClose={() => setProposal(null)} title="Suggested changes">
         {proposal ? (
           <View style={{ gap: space.md }}>
+            {/* Only a check that ran can speak for the plan. */}
+            {planReview ? (
+              <Note tone={planReview.all_clear ? 'success' : planReview.issues.length > 0 ? 'warning' : 'info'}>
+                Plan check: {planReview.summary}
+              </Note>
+            ) : null}
             <Note tone={proposal.changes.length > 0 ? 'warning' : 'success'}>{proposal.message}</Note>
 
             {proposal.trigger ? (
@@ -410,6 +604,102 @@ export default function TripScreen() {
           </View>
         ) : null}
       </Sheet>
+
+      {/* ── Plan check ─────────────────────────────────────────────────── */}
+      <Sheet visible={reviewOpen} onClose={() => setReviewOpen(false)} title="Plan check">
+        {reviewError ? (
+          <View style={{ gap: space.md }}>
+            <Note tone="warning">
+              We could not check your plan, so we cannot say whether it needs changes. {reviewError}
+            </Note>
+            <Button
+              label="Try again"
+              loading={review.isPending}
+              onPress={() => {
+                setReviewOpen(false);
+                afterSheet(() => void askForReview());
+              }}
+            />
+            <Button label="Close" tone="secondary" onPress={() => setReviewOpen(false)} />
+          </View>
+        ) : planReview ? (
+          <View style={{ gap: space.md }}>
+            <Note tone="warning">{planReview.summary}</Note>
+
+            {planReview.issues.map((issue, index) => {
+              const target = stopFor(issue.entry_id);
+              const canMove = issue.alternatives.some((option) => option.action === 'move_existing');
+
+              return (
+                <Card key={`${issue.entry_id}-${issue.reason}-${index}`} tone="sunken" bordered={false} level="none">
+                  <View style={{ padding: space.md, gap: space.xs }}>
+                    <T variant="bodyStrong">{issue.title}</T>
+                    <T variant="caption" color={colors.text.tertiary}>
+                      {weekdayOf(issue.date)}
+                    </T>
+                    <T variant="small" color={colors.text.secondary}>
+                      {issue.message}
+                    </T>
+                    {target && isEditableStop(target.item) ? (
+                      <Row gap={space.xs} wrap style={{ marginTop: space.xs }}>
+                        <Button
+                          label="Change time"
+                          tone="secondary"
+                          size="small"
+                          onPress={() => {
+                            setReviewOpen(false);
+                            afterSheet(() => openStop(target, 'time'));
+                          }}
+                        />
+                        {canMove ? (
+                          <Button
+                            label="Move to another day"
+                            tone="secondary"
+                            size="small"
+                            onPress={() => {
+                              setReviewOpen(false);
+                              afterSheet(() => openStop(target, 'day'));
+                            }}
+                          />
+                        ) : null}
+                      </Row>
+                    ) : null}
+                  </View>
+                </Card>
+              );
+            })}
+
+            <Button
+              label="See suggested changes"
+              loading={replan.isPending}
+              onPress={() => {
+                setReviewOpen(false);
+                afterSheet(() => void askForReplan());
+              }}
+            />
+            <Button label="Keep my plan as it is" tone="secondary" onPress={() => setReviewOpen(false)} />
+          </View>
+        ) : null}
+      </Sheet>
+
+      {/* ── One stop: change time, move day, lock, remove ──────────────── */}
+      <StopSheet
+        stop={stop}
+        view={stopView}
+        onView={(next) => {
+          setStopError(null);
+          setStopView(next);
+        }}
+        onClose={closeStop}
+        tripId={session.tripId}
+        timezone={tz ?? 'UTC'}
+        dates={planDates}
+        busy={updateItem.isPending || removeItem.isPending}
+        error={stopError}
+        onSave={(change) => void saveStop(change)}
+        onToggleLock={() => void toggleLock()}
+        onRemove={() => void removeStop()}
+      />
     </Screen>
   );
 }
@@ -421,12 +711,15 @@ function TimelineRow({
   first,
   last,
   onOpen,
+  onEdit,
 }: {
   item: ItineraryItem;
   timezone?: string;
   first: boolean;
   last: boolean;
   onOpen: () => void;
+  /** Present only for stops the traveller may change. */
+  onEdit?: () => void;
 }) {
   const colors = useTheme();
 
@@ -492,8 +785,26 @@ function TimelineRow({
           </T>
         ) : null}
 
-        {item.experience ? (
-          <Button label="Open" tone="tertiary" size="small" onPress={onOpen} style={{ alignSelf: 'flex-start', paddingHorizontal: 0 }} />
+        {item.experience || onEdit ? (
+          <Row gap={space.md}>
+            {item.experience ? (
+              <Button label="Open" tone="tertiary" size="small" onPress={onOpen} style={{ alignSelf: 'flex-start', paddingHorizontal: 0 }} />
+            ) : null}
+            {onEdit ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Edit ${item.title}`}
+                accessibilityHint="Change time, move day, lock or remove this stop"
+                onPress={onEdit}
+                hitSlop={8}
+                style={{ minHeight: 44, justifyContent: 'center' }}
+              >
+                <T variant="smallStrong" color={colors.action.primary}>
+                  Edit
+                </T>
+              </Pressable>
+            ) : null}
+          </Row>
         ) : null}
       </View>
     </Row>

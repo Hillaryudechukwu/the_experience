@@ -15,6 +15,7 @@ use App\Domains\ExternalSources\DTO\BookingResult;
 use App\Domains\ExternalSources\DTO\DateRange;
 use App\Domains\ExternalSources\Models\ProviderProduct;
 use App\Domains\ExternalSources\Services\ProviderRegistry;
+use App\Domains\ExternalSources\Services\SandboxAccess;
 use App\Domains\Shared\ValueObjects\Actor;
 use Carbon\CarbonImmutable;
 use DomainException;
@@ -37,6 +38,7 @@ class BookingService
         private readonly BookingStateMachine $machine,
         private readonly IdempotencyGuard $idempotency,
         private readonly RecordBehaviouralEvent $events,
+        private readonly SandboxAccess $sandbox,
     ) {}
 
     public function create(Actor $actor, array $input): array
@@ -45,6 +47,10 @@ class BookingService
             ->where('provider_product_id', $input['provider_product_id'])
             ->where('is_active', true)
             ->firstOrFail();
+
+        if ($this->sandbox->isSandboxProvider($product->provider) && ! $this->sandbox->allows($actor)) {
+            throw new DomainException('That supplier is not available on this account.');
+        }
 
         $provider = $this->registry->get($product->provider);
 
@@ -322,8 +328,24 @@ class BookingService
         ]);
     }
 
-    public function payload(Booking $booking): array
+    public function payload(Booking $booking, ?CarbonImmutable $now = null): array
     {
+        $now ??= CarbonImmutable::now();
+        $firstStart = $booking->items
+            ->map(fn ($item) => $item->starts_at)
+            ->filter()
+            ->sort()
+            ->first();
+        $startsAt = $firstStart ? CarbonImmutable::parse($firstStart) : null;
+        $terminal = in_array($booking->state->value, ['cancelled', 'refunded', 'partially_refunded', 'failed'], true);
+        $upcoming = ! $terminal && ($startsAt === null || $startsAt->greaterThanOrEqualTo($now));
+
+        $provider = $this->registry->get($booking->provider);
+        $canCancelHere = ! $booking->state->isTerminal()
+            && $provider !== null
+            && in_array(ProviderCapability::CANCELLATION, $provider->capabilities(), true)
+            && $booking->provider_booking_id !== null;
+
         return [
             'id' => $booking->id,
             'reference' => $booking->reference,
@@ -335,6 +357,18 @@ class BookingService
             'total' => $booking->total()?->toArray(),
             'cancellation_policy' => $booking->cancellation_policy,
             'failure_reason' => $booking->failure_reason,
+            'bucket' => $upcoming ? 'upcoming' : 'history',
+            'starts_at' => $startsAt?->toIso8601String(),
+            'cancellation' => [
+                'eligible' => $canCancelHere && $upcoming,
+                'reason' => match (true) {
+                    $terminal => 'This booking is no longer active.',
+                    ! $upcoming => 'Past bookings cannot be cancelled here.',
+                    $provider === null || ! in_array(ProviderCapability::CANCELLATION, $provider->capabilities(), true) => 'Cancel with the supplier directly.',
+                    $booking->provider_booking_id === null => 'There is no supplier booking to cancel yet.',
+                    default => null,
+                },
+            ],
             'items' => $booking->items->map(fn ($item) => [
                 'id' => $item->id,
                 'title' => $item->title,

@@ -7,9 +7,9 @@ namespace App\Http\Controllers\Api;
 use App\Domains\Analytics\Actions\RecordBehaviouralEvent;
 use App\Domains\Discovery\Services\CandidateBuilder;
 use App\Domains\Discovery\Services\ContextEngine;
-use App\Domains\ExternalSources\Services\OfferService;
 use App\Domains\Experiences\Models\Experience;
 use App\Domains\Experiences\Services\ExperiencePresenter;
+use App\Domains\ExternalSources\Services\OfferService;
 use App\Domains\Passport\Models\CompletedExperience;
 use App\Domains\Passport\Models\PassportEntry;
 use App\Domains\Passport\Models\SavedExperience;
@@ -46,7 +46,7 @@ class ExperienceController extends ApiController
             'surface' => 'detail',
         ]);
 
-        $payload = $this->presenter->detail($model, $scored, $context->now);
+        $payload = $this->presenter->detail($model, $scored, $context->now, $actor);
         $payload['is_saved'] = in_array($model->id, $context->savedExperienceIds, true);
         $payload['is_completed'] = in_array($model->id, $context->completedExperienceIds, true);
 
@@ -62,13 +62,16 @@ class ExperienceController extends ApiController
                 $model,
                 CarbonImmutable::parse($request->input('from', 'now')),
                 (int) $request->input('days', 3),
+                $this->actor($request),
             ),
         ]);
     }
 
-    public function offers(string $experience): JsonResponse
+    public function offers(Request $request, string $experience): JsonResponse
     {
-        return response()->json(['data' => $this->offers->offersFor(Experience::findOrFail($experience))]);
+        return response()->json([
+            'data' => $this->offers->offersFor(Experience::findOrFail($experience), $this->actor($request)),
+        ]);
     }
 
     public function save(Request $request, string $experience): JsonResponse

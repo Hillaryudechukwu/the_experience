@@ -10,6 +10,7 @@ use App\Domains\ExternalSources\Services\OfferService;
 use App\Domains\Places\Services\OpeningHours;
 use App\Domains\Places\Support\ImageUrl;
 use App\Domains\Recommendations\DTO\ScoredExperience;
+use App\Domains\Shared\ValueObjects\Actor;
 use App\Domains\Shared\ValueObjects\Freshness;
 use Carbon\CarbonImmutable;
 
@@ -65,8 +66,12 @@ class ExperiencePresenter
         ];
     }
 
-    public function detail(Experience $experience, ?ScoredExperience $scored = null, ?CarbonImmutable $now = null): array
-    {
+    public function detail(
+        Experience $experience,
+        ?ScoredExperience $scored = null,
+        ?CarbonImmutable $now = null,
+        ?Actor $actor = null,
+    ): array {
         $now ??= CarbonImmutable::now();
         $place = $experience->place;
         $hours = new OpeningHours($place?->opening_hours);
@@ -116,7 +121,7 @@ class ExperiencePresenter
                     'count' => (int) $place->rating_count,
                     'freshness' => $place->ratingFreshness()->toArray(),
                 ],
-                'offers' => $this->offers->offersFor($experience),
+                'offers' => $this->offers->offersFor($experience, $actor),
                 'requires_booking' => $experience->requires_booking,
                 'booking_lead_time_hours' => $experience->booking_lead_time_hours,
             ],

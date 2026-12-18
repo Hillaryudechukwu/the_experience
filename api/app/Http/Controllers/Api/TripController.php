@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Domains\Itineraries\Services\ItineraryPlanner;
 use App\Domains\Itineraries\Services\ItineraryReplanner;
+use App\Domains\Itineraries\Services\PlanReviewService;
 use App\Domains\Journeys\Models\Journey;
 use App\Domains\Places\Support\ImageUrl;
 use App\Domains\Trips\Models\Itinerary;
@@ -18,6 +19,7 @@ class TripController extends ApiController
     public function __construct(
         private readonly ItineraryPlanner $planner,
         private readonly ItineraryReplanner $replanner,
+        private readonly PlanReviewService $planReview,
     ) {}
 
     public function store(Request $request): JsonResponse
@@ -90,6 +92,31 @@ class TripController extends ApiController
         return response()->json(['data' => $this->presentItinerary($this->replanner->accept($model, $proposal))]);
     }
 
+    /**
+     * Deterministic advice over the latest saved plan. Never reports all-clear
+     * when the check did not complete successfully.
+     */
+    public function review(Request $request, string $trip): JsonResponse
+    {
+        $model = $this->find($request, $trip);
+        $itinerary = $model->currentItinerary();
+
+        if ($itinerary === null) {
+            return response()->json([
+                'data' => [
+                    'checked_at' => now()->toIso8601String(),
+                    'coverage' => 'complete',
+                    'issues' => [],
+                    'summary' => 'There is no saved plan to review yet.',
+                    'all_clear' => false,
+                    'entries_checked' => 0,
+                ],
+            ]);
+        }
+
+        return response()->json(['data' => $this->planReview->review($itinerary)]);
+    }
+
     private function find(Request $request, string $id): Trip
     {
         return Trip::with('journey.destination')->ownedBy($this->actor($request))->findOrFail($id);
@@ -123,6 +150,8 @@ class TripController extends ApiController
                 'id' => $day->id,
                 'date' => $day->date->toDateString(),
                 'summary' => $day->summary,
+                /* Same population the timeline renders — never a cached summary. */
+                'stop_count' => $day->items->count(),
                 'items' => $day->items->map(fn ($item) => [
                     'id' => $item->id,
                     'kind' => $item->kind,

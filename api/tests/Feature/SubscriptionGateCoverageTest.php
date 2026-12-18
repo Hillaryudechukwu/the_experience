@@ -48,6 +48,7 @@ class SubscriptionGateCoverageTest extends TestCase
         'api/experiences/{experience}/save',
         'api/itineraries/{itinerary}/items',
         'api/itineraries/{itinerary}/date-night',
+        'api/itinerary-items/restore',
         'api/itinerary-items/{item}',
         'api/trips',
         'api/trips/{trip}',
@@ -55,6 +56,8 @@ class SubscriptionGateCoverageTest extends TestCase
         'api/trips/{trip}/items',
         'api/trips/{trip}/itineraries/{itinerary}/accept',
         'api/trips/{trip}/replan',
+        'api/trips/{trip}/review',
+        'api/trips/{trip}/schedule-preview',
     ];
 
     /**

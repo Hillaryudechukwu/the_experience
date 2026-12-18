@@ -17,7 +17,7 @@ import {
   SectionHeader,
   T,
 } from '../../src/components/primitives';
-import { clock, dayLabel, sourceLabel } from '../../src/lib/format';
+import { clock, sourceLabel } from '../../src/lib/format';
 import { space, useTheme } from '../../src/theme';
 import { confirmAction, showAlert } from '../../src/lib/alert';
 
@@ -34,8 +34,9 @@ function pillFor(state: string): { kind: StatusKind; label: string } {
       return { kind: 'available', label: 'Processing' };
     case 'cancelled':
     case 'refunded':
-    case 'partially_refunded':
       return { kind: 'closed', label: 'Cancelled' };
+    case 'partially_refunded':
+      return { kind: 'closed', label: 'Partly refunded' };
     case 'failed':
       return { kind: 'sold-out', label: 'Did not complete' };
     default:
@@ -43,8 +44,55 @@ function pillFor(state: string): { kind: StatusKind; label: string } {
   }
 }
 
+/** States that have finished one way or another: nothing is still to happen. */
+const TERMINAL_STATES = ['cancelled', 'refunded', 'partially_refunded', 'failed'];
+
 function canAttemptCancel(state: string): boolean {
-  return !['cancelled', 'refunded', 'partially_refunded', 'failed'].includes(state);
+  return !TERMINAL_STATES.includes(state);
+}
+
+/** Older API builds send no `cancellation`; fall back to what the state allows. */
+function canCancel(booking: BookingSummary): boolean {
+  return booking.cancellation ? booking.cancellation.eligible : canAttemptCancel(booking.state);
+}
+
+/** When the booked experience starts, from the booking or its first item. */
+function startsAtOf(booking: BookingSummary): string | null {
+  return booking.starts_at ?? booking.items.find((item) => item.starts_at)?.starts_at ?? null;
+}
+
+/**
+ * Upcoming or history. The server's answer wins; without one, a booking is
+ * history when it has ended in a terminal state or its start has passed.
+ */
+function bucketOf(booking: BookingSummary, now: number): 'upcoming' | 'history' {
+  if (booking.bucket === 'upcoming' || booking.bucket === 'history') return booking.bucket;
+  if (TERMINAL_STATES.includes(booking.state)) return 'history';
+
+  const starts = startsAtOf(booking);
+  if (starts && new Date(starts).getTime() < now) return 'history';
+
+  return 'upcoming';
+}
+
+/** Missing times sort last, so an undated booking never leads the list. */
+function startTime(booking: BookingSummary): number {
+  const starts = startsAtOf(booking);
+
+  return starts ? new Date(starts).getTime() : Number.POSITIVE_INFINITY;
+}
+
+/** "Fri 9 Oct", or "Fri 9 Oct 2025" when it is not this year. */
+function bookingDay(iso: string): string {
+  const date = new Date(iso);
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+
+  return date.toLocaleDateString('en-GB', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
 }
 
 export default function Bookings() {
@@ -74,8 +122,13 @@ export default function Bookings() {
     );
   }
 
-  const upcoming = bookings.filter((b) => !['cancelled', 'refunded', 'failed'].includes(b.state));
-  const past = bookings.filter((b) => ['cancelled', 'refunded', 'failed'].includes(b.state));
+  const now = Date.now();
+  const upcoming = bookings
+    .filter((b) => bucketOf(b, now) === 'upcoming')
+    .sort((a, b) => startTime(a) - startTime(b));
+  const past = bookings
+    .filter((b) => bucketOf(b, now) === 'history')
+    .sort((a, b) => (Number.isFinite(startTime(b)) ? startTime(b) : 0) - (Number.isFinite(startTime(a)) ? startTime(a) : 0));
 
   return (
     <Screen>
@@ -94,7 +147,7 @@ export default function Bookings() {
 
       {past.length > 0 ? (
         <Gutter>
-          <SectionHeader title="No longer active" />
+          <SectionHeader title="History" />
           {past.map((booking) => (
             <BookingCard key={booking.id} booking={booking} />
           ))}
@@ -109,6 +162,7 @@ function BookingCard({ booking }: { booking: BookingSummary }) {
   const cancel = useCancelBooking();
   const pill = pillFor(booking.state);
   const first = booking.items[0];
+  const startsAt = startsAtOf(booking);
 
   const onCancel = () => {
     confirmAction('Cancel this booking?', 'We will ask the supplier to cancel if they support it here.', {
@@ -150,18 +204,18 @@ function BookingCard({ booking }: { booking: BookingSummary }) {
           <StatusPill kind={pill.kind} label={pill.label} />
         </Row>
 
-        {first?.starts_at ? (
+        {startsAt ? (
           <Row gap={space.sm} wrap>
             <Row gap={5}>
               <Icon name="calendar" size={14} color={colors.text.tertiary} />
               <T variant="small" color={colors.text.secondary}>
-                {dayLabel(first.starts_at)}
+                {bookingDay(startsAt)}
               </T>
             </Row>
             <Row gap={5}>
               <Icon name="clock" size={14} color={colors.text.tertiary} />
               <T variant="small" color={colors.text.secondary}>
-                {clock(first.starts_at)}
+                {clock(startsAt)}
               </T>
             </Row>
             {booking.total ? (
@@ -200,7 +254,7 @@ function BookingCard({ booking }: { booking: BookingSummary }) {
             />
           ) : null}
 
-          {canAttemptCancel(booking.state) ? (
+          {canCancel(booking) ? (
             <Button
               label={cancel.isPending ? 'Cancelling…' : 'Cancel'}
               tone="secondary"
@@ -210,6 +264,12 @@ function BookingCard({ booking }: { booking: BookingSummary }) {
             />
           ) : null}
         </Row>
+
+        {booking.cancellation && !booking.cancellation.eligible && booking.cancellation.reason ? (
+          <T variant="caption" color={colors.text.tertiary}>
+            {booking.cancellation.reason}
+          </T>
+        ) : null}
       </View>
     </Card>
   );

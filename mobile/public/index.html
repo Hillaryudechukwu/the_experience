@@ -36,8 +36,17 @@
         flex: 1;
         min-height: 0;
         width: 100%;
+        /* Phone-width by default: the app is designed as a compact column. */
         max-width: 480px;
         margin: 0 auto;
+      }
+      /* On a tablet or desktop window the column widens rather than leaving a
+         thin strip in a sea of navy. min() keeps it inside a window narrower
+         than the cap, and the root stays a flex column the app fills. */
+      @media (min-width: 768px) {
+        #root {
+          max-width: min(920px, 100%);
+        }
       }
     </style>
   </head>

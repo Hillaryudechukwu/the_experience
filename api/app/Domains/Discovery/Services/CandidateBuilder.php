@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace App\Domains\Discovery\Services;
 
-use App\Domains\ExternalSources\Contracts\RoutingProvider;
 use App\Domains\Experiences\Models\Experience;
+use App\Domains\ExternalSources\Contracts\RoutingProvider;
 use App\Domains\Places\Services\GeospatialRepository;
 use App\Domains\Places\Services\OpeningHours;
 use App\Domains\Recommendations\DTO\ExperienceCandidate;
@@ -44,8 +44,16 @@ class CandidateBuilder
         }
 
         if (! empty($options['categories'])) {
-            $categories = (array) $options['categories'];
-            $query->whereHas('categories', fn ($q) => $q->whereIn('key', $categories));
+            $categories = array_values((array) $options['categories']);
+            /* Map "Free" chip uses the free category key; travellers mean free
+               of charge, which is experiences.is_free — not only tagged rows. */
+            if (in_array('free', $categories, true)) {
+                $options['free_only'] = true;
+                $categories = array_values(array_filter($categories, fn ($key) => $key !== 'free'));
+            }
+            if ($categories !== []) {
+                $query->whereHas('categories', fn ($q) => $q->whereIn('key', $categories));
+            }
         }
 
         if (! empty($options['exclude_categories'])) {
@@ -73,7 +81,7 @@ class CandidateBuilder
         }
 
         if (! empty($options['query'])) {
-            $term = '%' . mb_strtolower($options['query']) . '%';
+            $term = '%'.mb_strtolower($options['query']).'%';
             $query->where(function ($q) use ($term) {
                 $q->whereRaw('lower(experiences.title) like ?', [$term])
                     ->orWhereRaw('lower(experiences.summary) like ?', [$term])
@@ -145,7 +153,7 @@ class CandidateBuilder
         }
 
         return $candidates->reject(function (Experience $experience) use ($avoid) {
-            $haystack = mb_strtolower($experience->title . ' ' . $experience->summary . ' ' . $experience->categories->pluck('key')->implode(' '));
+            $haystack = mb_strtolower($experience->title.' '.$experience->summary.' '.$experience->categories->pluck('key')->implode(' '));
 
             foreach ($avoid as $term) {
                 if ($term !== '' && Str::contains($haystack, $term)) {

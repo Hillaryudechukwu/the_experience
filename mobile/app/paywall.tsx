@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Linking, Platform, Pressable, View } from 'react-native';
+import { Linking, Platform, Pressable, useWindowDimensions, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { useEntitlement, useLogout, useProfile } from '../src/api/hooks';
@@ -29,6 +29,10 @@ export default function Paywall() {
   const { data: entitlement, isLoading, refetch, isRefetching } = useEntitlement();
   const { data: profile } = useProfile();
   const logout = useLogout();
+  /* A landscape phone or a short browser window: the heading cannot also
+     spend a third of the height on padding above it. */
+  const { height } = useWindowDimensions();
+  const shortViewport = height < 700;
 
   /* A guest cannot own a receipt, which is the whole reason the purchase
      waits for an account rather than offering itself to anyone. */
@@ -94,6 +98,27 @@ export default function Paywall() {
     if (entitled && !confirmingPurchase.current) enterApp();
   }, [entitled, enterApp]);
 
+  /* A month bought on another device, or a renewal that landed overnight, is
+     only noticed when the entitlement is asked for again. This asks. */
+  const refreshAccess = async () => {
+    const result = await refetch();
+
+    if (result.isError) {
+      showAlert('Could not check your access', 'The connection dropped. Try again in a moment.');
+      return;
+    }
+
+    /* A paid account is let in by the effect above; only a "no" is said here. */
+    if (!result.data?.can_use) {
+      showAlert(
+        'No active subscription yet',
+        signedIn
+          ? `We could not find a month on ${accountEmail ?? 'this account'}. If you have just subscribed, give ${STORE_NAME} a moment, then try again.`
+          : 'Sign in with the account you subscribed with, then refresh.',
+      );
+    }
+  };
+
   const openUrl = async (url: string, failure: string) => {
     try {
       await Linking.openURL(url);
@@ -112,9 +137,13 @@ export default function Paywall() {
 
   return (
     <Screen>
-      <Gutter style={{ paddingTop: space.xxl, gap: space.sm }}>
+      <Gutter style={{ paddingTop: shortViewport ? space.md : space.xxl, gap: space.sm }}>
         <Icon name="sparkle" size={28} color={colors.action.primary} strokeWidth={1.8} />
-        <T variant="displayL">{BRAND.name} is {price} a month</T>
+        {/* Free to wrap: a long price or a large text size must grow the
+            heading downwards, not clip it. */}
+        <T variant="displayL" style={{ flexShrink: 1 }}>
+          {BRAND.name} is {price} a month
+        </T>
         <T variant="bodyL" color={colors.text.secondary}>
           Setting up your trip is free. Finding what is worth doing, asking the guide, building the
           plan and booking it need a month.
@@ -154,10 +183,16 @@ export default function Paywall() {
           /* No purchase on web: the stores are the merchant of record, and
              neither sells through a browser. Saying so is better than a
              button that cannot work. */
-          <Note>
-            Subscribe in the {BRAND.name} app on iPhone or Android. Your month works everywhere once
-            it is active, including here.
-          </Note>
+          <>
+            <Note>
+              Subscribe in the {BRAND.name} app on iPhone or Android. Your month works everywhere once
+              it is active, including here.
+            </Note>
+            <Note>
+              Restoring a purchase has to happen on the device that bought it: open {BRAND.name} there,
+              sign in and tap Restore. Then come back here and refresh.
+            </Note>
+          </>
         ) : signedIn && isNativeStorePlatform() ? (
           <NativeSubscriptionActions
             priceLabel={price}
@@ -184,6 +219,16 @@ export default function Paywall() {
             />
           </>
         )}
+      </Gutter>
+
+      <Gutter style={{ marginTop: space.md }}>
+        <Button
+          label={isRefetching ? 'Checking…' : 'Already subscribed? Refresh access'}
+          tone="secondary"
+          loading={isRefetching}
+          disabled={isRefetching}
+          onPress={() => void refreshAccess()}
+        />
       </Gutter>
 
       {entitlement?.paid_until ? (
