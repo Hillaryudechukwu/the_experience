@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ScrollView, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AccessibilityInfo, Pressable, ScrollView, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { useDiscovery } from '../../src/api/hooks';
@@ -9,7 +9,7 @@ import { Icon } from '../../src/components/Icon';
 import { MapCanvas } from '../../src/components/MapCanvas';
 import { Photo } from '../../src/components/Photo';
 import { Sheet } from '../../src/components/Sheet';
-import { Button, Chip, Gutter, Loading, Note, Row, Screen, T } from '../../src/components/primitives';
+import { Button, Chip, EmptyState, Gutter, Loading, Note, Row, Screen, T } from '../../src/components/primitives';
 import { toFitReasons, WhyThisFits } from '../../src/components/WhyThisFits';
 import { useSession } from '../../src/store/session';
 import { radius, scoreBand, space, useTheme } from '../../src/theme';
@@ -40,6 +40,15 @@ export default function MapScreen() {
 
   const discovery = useDiscovery('now', { categories: filters, limit: 40 });
   const cards = discovery.data?.data ?? [];
+
+  const settled = !discovery.isLoading && !discovery.isError && !!discovery.data;
+  const count = cards.length;
+  const countLabel = `${count} ${count === 1 ? 'place' : 'places'}${filters.length > 0 ? ' match your filters' : ''}`;
+
+  /* The pins change under a screen reader's feet; say how many there are now. */
+  useEffect(() => {
+    if (settled) AccessibilityInfo.announceForAccessibility(countLabel);
+  }, [settled, countLabel]);
 
   const centre = useMemo(() => {
     if (session.coords) return session.coords;
@@ -96,8 +105,39 @@ export default function MapScreen() {
         ))}
       </ScrollView>
 
+      {settled ? (
+        <Gutter style={{ paddingBottom: space.xs }}>
+          <Row justify="space-between" gap={space.sm}>
+            <T variant="small" color={colors.text.secondary} style={{ flex: 1 }}>
+              {countLabel}
+            </T>
+            {filters.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Clear filters"
+                hitSlop={10}
+                onPress={() => setFilters([])}
+                style={{ minHeight: 44, justifyContent: 'center' }}
+              >
+                <T variant="smallStrong" color={colors.action.primary}>
+                  Clear filters
+                </T>
+              </Pressable>
+            ) : null}
+          </Row>
+        </Gutter>
+      ) : null}
+
       {discovery.isLoading ? (
         <Loading label="Placing pins" />
+      ) : settled && count === 0 && filters.length > 0 ? (
+        <Gutter>
+          <EmptyState
+            title="No places match these filters"
+            body="Try taking one off, or clear them to see everything nearby."
+            action={<Button label="Clear filters" tone="secondary" onPress={() => setFilters([])} />}
+          />
+        </Gutter>
       ) : markers.length === 0 ? (
         <Gutter>
           <Note>Nothing to plot yet. Pick a city on the Discover tab first.</Note>

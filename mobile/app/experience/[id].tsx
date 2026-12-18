@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, ScrollView, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -6,6 +6,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   newIdempotencyKey,
   recordEvents,
+  repeatVisitFrom,
   useAddTripItem,
   useAvailability,
   useCreateBooking,
@@ -16,8 +17,10 @@ import {
   useMarkComplete,
   useToggleSave,
   useWriteJournal,
+  type RepeatVisitConflict,
 } from '../../src/api/hooks';
 import type { AvailabilitySlot, Freshness, Offer } from '../../src/api/types';
+import { AddToPlanSheet, type AddToPlanChoice } from '../../src/components/AddToPlanSheet';
 import { ScoreBadge, ScoreExplanation } from '../../src/components/ExperienceScore';
 import { Icon, type IconName } from '../../src/components/Icon';
 import { Photo } from '../../src/components/Photo';
@@ -73,6 +76,12 @@ export default function ExperienceScreen() {
   const writeJournal = useWriteJournal(id!);
 
   const [explaining, setExplaining] = useState(false);
+  const [planning, setPlanning] = useState(false);
+  const [repeat, setRepeat] = useState<RepeatVisitConflict | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
+  /* One id per distinct request, so a retried tap is the same operation and a
+     changed choice (a repeat answer, a new time) is a new one. */
+  const operation = useRef<{ signature: string; id: string } | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [journalOpen, setJournalOpen] = useState(false);
   const [rating, setRating] = useState(5);
@@ -128,8 +137,18 @@ export default function ExperienceScreen() {
   const { descriptive, dynamic, location, signals, explanation } = data;
   const status = openingStatus(dynamic.opening_hours.known, dynamic.opening_hours.open_now, dynamic.opening_hours.closes_at);
 
-  /* Adaptive CTA (Figma: 20) — what this place actually needs next. */
-  const addThisToTheDay = async () => {
+  const timezone = journey?.destination.timezone ?? session.destinationTimezone ?? 'UTC';
+  const firstDay = dayForStay(journey?.starts_on, journey?.ends_on, timezone);
+
+  const closePlanning = () => {
+    setPlanning(false);
+    setRepeat(null);
+    setPlanError(null);
+  };
+
+  /* Adaptive CTA (Figma: 20) — what this place actually needs next. It opens
+     the plan sheet; nothing is written until the traveller confirms there. */
+  const addThisToTheDay = () => {
     if (adding || journeyLoading) return;
     if (session.journeyId && !journey) {
       /* The trip did not load (a 404 clears it from the session on its own). */
@@ -138,17 +157,20 @@ export default function ExperienceScreen() {
       return;
     }
 
-    const timezone = journey?.destination.timezone ?? session.destinationTimezone ?? 'UTC';
-    const date = dayForStay(journey?.starts_on, journey?.ends_on, timezone);
-    if (date === null) {
-      showAlert('This trip has ended', 'Start a new trip to add places to a day.');
-      return;
-    }
+    setRepeat(null);
+    setPlanError(null);
+    setPlanning(true);
+  };
+
+  const confirmAddToDay = async (choice: AddToPlanChoice) => {
+    if (adding) return;
+    setPlanError(null);
 
     try {
       let tripId = session.tripId;
       if (!tripId) {
         if (!session.journeyId) {
+          closePlanning();
           router.push('/(tabs)/trip');
           return;
         }
@@ -157,15 +179,33 @@ export default function ExperienceScreen() {
         tripId = created.id;
       }
 
-      await addToDay.mutateAsync({
+      const body = {
         tripId,
         experience_id: data.id,
-        date,
-        starts_at: startFor(date, descriptive.best_time_of_day),
-      });
+        date: choice.date,
+        starts_at: choice.starts_at,
+        ...(choice.acknowledge ? { acknowledge_unconfirmed_hours: true } : {}),
+        ...(choice.repeat
+          ? { repeat_mode: choice.repeat.mode, move_item_id: choice.repeat.moveItemId ?? null }
+          : {}),
+      };
+      const signature = JSON.stringify(body);
+      if (operation.current?.signature !== signature) {
+        operation.current = { signature, id: newIdempotencyKey() };
+      }
+
+      await addToDay.mutateAsync({ ...body, operation_id: operation.current.id });
+      operation.current = null;
+      closePlanning();
       router.push('/(tabs)/trip');
     } catch (cause) {
-      showAlert('Could not add this', cause instanceof Error ? cause.message : 'Try again in a moment.');
+      const conflict = repeatVisitFrom(cause);
+      if (conflict) {
+        setRepeat(conflict);
+        return;
+      }
+
+      setPlanError(cause instanceof Error ? cause.message : 'Could not add this. Try again in a moment.');
     }
   };
 
@@ -173,7 +213,7 @@ export default function ExperienceScreen() {
     ? { label: 'Check tickets', onPress: () => setExpanded('offers'), disabled: false }
     : {
         label: adding ? 'Adding…' : 'Add to my day',
-        onPress: () => void addThisToTheDay(),
+        onPress: addThisToTheDay,
         disabled: journeyLoading,
       };
 
@@ -585,6 +625,32 @@ export default function ExperienceScreen() {
           )}
         </Row>
       </View>
+
+      {/* ── Add to plan ────────────────────────────────────────────────── */}
+      <AddToPlanSheet
+        visible={planning}
+        onClose={closePlanning}
+        experience={{
+          id: data.id,
+          title: data.title,
+          durationMinutes: descriptive.expected_duration_minutes,
+          bestTimeOfDay: descriptive.best_time_of_day,
+        }}
+        journey={journey}
+        journeyId={session.journeyId}
+        tripId={session.tripId}
+        timezone={timezone}
+        today={firstDay}
+        busy={adding}
+        repeat={repeat}
+        error={planError}
+        onConfirm={(choice) => void confirmAddToDay(choice)}
+        onCancelRepeat={closePlanning}
+        onGoToTrip={() => {
+          closePlanning();
+          router.push('/(tabs)/trip');
+        }}
+      />
 
       {/* ── Score explanation (Figma: 12) ──────────────────────────────── */}
       <Sheet visible={explaining} onClose={() => setExplaining(false)}>
@@ -1056,23 +1122,6 @@ function dayForStay(starts: string | null | undefined, ends: string | null | und
   if (ends && today > ends) return null;
   if (starts && today < starts) return starts;
   return today;
-}
-
-/**
- * A clock time that suits the place. A sunset place gets none: the server
- * sets it from that day's sunset, which the phone does not know.
- */
-function startFor(date: string, best: string[]): string | undefined {
-  const laterOnly = best.length > 0 && best.every((slot) => slot === 'golden_hour' || slot === 'evening' || slot === 'night');
-  if (laterOnly) return undefined;
-
-  const clock = best.includes('morning')
-      ? '10:00:00'
-      : best.includes('evening') || best.includes('night')
-        ? '18:30:00'
-        : '14:00:00';
-
-  return `${date}T${clock}`;
 }
 
 function Meter({ label, value, inverted }: { label: string; value: number; inverted?: boolean }) {

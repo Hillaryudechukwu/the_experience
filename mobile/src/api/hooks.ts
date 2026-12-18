@@ -787,18 +787,215 @@ export function useCreateTrip() {
   });
 }
 
-/** Puts one place on a day, and creates the plan if the trip does not have one yet. */
+/** One existing visit to a place already on the plan, as the API reports it. */
+export type ExistingVisit = { entry_id: string; date: string; starts_at: string; title: string };
+
+/** The 409 the API answers with when the place is already on the trip. */
+export type RepeatVisitConflict = {
+  code: 'repeat_visit';
+  message: string;
+  existing_visits: ExistingVisit[];
+  options: { action: 'move_existing' | 'add_another' | 'cancel'; label: string }[];
+};
+
+/** Reads a repeat-visit conflict off a failed request, or null for any other failure. */
+export function repeatVisitFrom(cause: unknown): RepeatVisitConflict | null {
+  if (!(cause instanceof ApiError) || cause.status !== 409) return null;
+
+  const body = cause.body as Partial<RepeatVisitConflict> | null;
+  if (!body || body.code !== 'repeat_visit') return null;
+
+  return {
+    code: 'repeat_visit',
+    message: body.message ?? 'This place is already on your trip.',
+    existing_visits: Array.isArray(body.existing_visits) ? body.existing_visits : [],
+    options: Array.isArray(body.options) ? body.options : [],
+  };
+}
+
+export type AddTripItemInput = {
+  tripId: string;
+  experience_id: string;
+  date: string;
+  starts_at?: string;
+  acknowledge_unconfirmed_hours?: boolean;
+  repeat_mode?: 'add_another' | 'move_existing';
+  move_item_id?: string | null;
+  /** Makes a retried tap the same request, not a second stop. */
+  operation_id?: string;
+};
+
+export type PlannedItem = {
+  id: string;
+  kind: string;
+  title: string;
+  experience_id: string | null;
+  starts_at: string;
+  ends_at: string;
+  locked: boolean;
+  reason: string | null;
+};
+
+/**
+ * Puts one place on a day, and creates the plan if the trip does not have one yet.
+ *
+ * Failures are not alerted here: a repeat visit (409) is a question for the
+ * sheet to ask, and a refused time is shown in the sheet beside the choice.
+ */
 export function useAddTripItem() {
   const client = useQueryClient();
 
   return useMutation({
-    mutationFn: (body: { tripId: string; experience_id: string; date: string; starts_at?: string }) =>
-      wrapped(http.post<{ data: { id: string } }>(`/trips/${body.tripId}/items`, {
-        experience_id: body.experience_id,
-        date: body.date,
-        starts_at: body.starts_at,
-      })),
-    onSuccess: (_data, body) => client.invalidateQueries({ queryKey: keys.trip(body.tripId) }),
+    mutationFn: ({ tripId, ...body }: AddTripItemInput) =>
+      wrapped(http.post<{ data: PlannedItem }>(`/trips/${tripId}/items`, body)),
+    onSuccess: (_data, body) => {
+      void client.invalidateQueries({ queryKey: keys.trip(body.tripId) });
+      void client.invalidateQueries({ queryKey: ['schedule-preview', body.tripId] });
+    },
+  });
+}
+
+export type SlotSuggestion = {
+  starts_at: string;
+  ends_at: string;
+  label: string;
+  available: boolean;
+  reason: string | null;
+  code: string | null;
+  acknowledge_required: boolean;
+};
+
+export type SchedulePreviewDay = {
+  date: string;
+  label: string;
+  hours_known: boolean;
+  open_intervals: { open: string; close: string }[];
+  suggestions: SlotSuggestion[];
+};
+
+export type SchedulePreview = {
+  experience_id: string;
+  title: string;
+  timezone: string;
+  duration_minutes: number;
+  existing_visits: ExistingVisit[];
+  days: SchedulePreviewDay[];
+};
+
+/** Feasible times for putting a place on the trip. Reads only; nothing is written. */
+export function useSchedulePreview(tripId: string | null, experienceId: string | null, date?: string | null, enabled = true) {
+  return useQuery({
+    enabled: enabled && !!tripId && !!experienceId,
+    queryKey: ['schedule-preview', tripId ?? '', experienceId ?? '', date ?? ''] as const,
+    queryFn: () => {
+      const params = new URLSearchParams({ experience_id: experienceId! });
+      if (date) params.set('date', date);
+
+      return wrapped(http.get<{ data: SchedulePreview }>(`/trips/${tripId}/schedule-preview?${params}`));
+    },
+    /* Hours and the plan both move; a stale slot is a refused request later. */
+    staleTime: 0,
+    gcTime: 60_000,
+    retry: false,
+  });
+}
+
+export type UpdateTripItemInput = {
+  itemId: string;
+  tripId: string | null;
+  date?: string;
+  starts_at?: string;
+  ends_at?: string;
+  locked?: boolean;
+  acknowledge_unconfirmed_hours?: boolean;
+  operation_id?: string;
+};
+
+/** Changes a stop's time or day, or locks and unlocks it. */
+export function useUpdateTripItem() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ itemId, tripId: _tripId, ...body }: UpdateTripItemInput) =>
+      wrapped(http.patch<{ data: PlannedItem }>(`/itinerary-items/${itemId}`, body)),
+    onSuccess: (_data, body) => {
+      void client.invalidateQueries({ queryKey: body.tripId ? keys.trip(body.tripId) : ['trip'] });
+      void client.invalidateQueries({ queryKey: ['schedule-preview'] });
+    },
+    /* No alert: the sheet that asked shows the refusal beside the time it refused. */
+  });
+}
+
+export type RemovedItem = {
+  status: string;
+  undo: { token: string; expires_at: string; item: PlannedItem; date: string };
+};
+
+/** Removes a stop. The result carries the token Undo needs. */
+export function useRemoveTripItem() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ itemId }: { itemId: string; tripId: string | null }) =>
+      http.delete<RemovedItem>(`/itinerary-items/${itemId}`),
+    onSuccess: (_data, body) => {
+      void client.invalidateQueries({ queryKey: body.tripId ? keys.trip(body.tripId) : ['trip'] });
+      void client.invalidateQueries({ queryKey: ['schedule-preview'] });
+    },
+    onError: reportFailure('remove that stop'),
+  });
+}
+
+/** Puts back a stop removed in the last few minutes. */
+export function useRestoreTripItem() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ token }: { token: string; tripId: string | null }) =>
+      wrapped(http.post<{ data: PlannedItem }>('/itinerary-items/restore', { token })),
+    onSuccess: (_data, body) => {
+      void client.invalidateQueries({ queryKey: body.tripId ? keys.trip(body.tripId) : ['trip'] });
+      void client.invalidateQueries({ queryKey: ['schedule-preview'] });
+    },
+    onError: reportFailure('undo that'),
+  });
+}
+
+export type PlanReviewIssue = {
+  entry_id: string;
+  experience_id: string | null;
+  title: string;
+  date: string;
+  reason: string;
+  severity: string;
+  message: string;
+  evidence: Record<string, unknown> | null;
+  acknowledge_required: boolean;
+  alternatives: { action: string; label: string }[];
+};
+
+export type PlanReview = {
+  checked_at: string;
+  coverage: 'complete' | 'partial';
+  issues: PlanReviewIssue[];
+  summary: string;
+  all_clear: boolean;
+  entries_checked?: number;
+};
+
+/**
+ * The server's check of the saved plan. A mutation, because the traveller asks
+ * for it ("Should I change anything?") — it is POST and never runs by itself.
+ * `usePlanReview(tripId)` binds the trip id like useReplan does.
+ */
+export function usePlanReview(tripId: string | null) {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => wrapped(http.post<{ data: PlanReview }>(`/trips/${tripId}/review`, {})),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
+    },
   });
 }
 
@@ -865,6 +1062,12 @@ export type BookingSummary = {
   cancellation_policy: string | null;
   failure_reason: string | null;
   replayed?: boolean;
+  /** Where the server files it. Absent from older API builds; the client derives it then. */
+  bucket?: 'upcoming' | 'history';
+  /** When the booked experience starts; absent from older API builds. */
+  starts_at?: string | null;
+  /** Whether Cancel is on offer, and why not. Absent from older API builds. */
+  cancellation?: { eligible: boolean; reason: string | null };
   items: { id: string; title: string; experience_id: string | null; quantity: number; starts_at: string | null }[];
 };
 

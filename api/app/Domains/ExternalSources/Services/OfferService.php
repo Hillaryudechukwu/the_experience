@@ -10,6 +10,7 @@ use App\Domains\ExternalSources\DTO\Availability;
 use App\Domains\ExternalSources\DTO\AvailabilitySlot;
 use App\Domains\ExternalSources\DTO\DateRange;
 use App\Domains\ExternalSources\Models\ProviderProduct;
+use App\Domains\Shared\ValueObjects\Actor;
 use Carbon\CarbonImmutable;
 
 /**
@@ -21,10 +22,13 @@ use Carbon\CarbonImmutable;
  */
 class OfferService
 {
-    public function __construct(private readonly ProviderRegistry $registry) {}
+    public function __construct(
+        private readonly ProviderRegistry $registry,
+        private readonly SandboxAccess $sandbox,
+    ) {}
 
     /** @return list<array<string,mixed>> */
-    public function offersFor(Experience $experience): array
+    public function offersFor(Experience $experience, ?Actor $actor = null): array
     {
         $products = ProviderProduct::where('experience_id', $experience->id)
             ->where('is_active', true)
@@ -33,6 +37,10 @@ class OfferService
         $offers = [];
 
         foreach ($products as $product) {
+            if ($this->sandbox->isSandboxProvider($product->provider) && ! $this->sandbox->allows($actor)) {
+                continue;
+            }
+
             $provider = $this->registry->get($product->provider);
 
             if ($provider === null || ! $provider->isConfigured()) {
@@ -61,8 +69,12 @@ class OfferService
         return $offers;
     }
 
-    public function availabilityFor(Experience $experience, CarbonImmutable $from, int $days = 3): array
-    {
+    public function availabilityFor(
+        Experience $experience,
+        CarbonImmutable $from,
+        int $days = 3,
+        ?Actor $actor = null,
+    ): array {
         $products = ProviderProduct::where('experience_id', $experience->id)
             ->where('is_active', true)
             ->get();
@@ -70,6 +82,10 @@ class OfferService
         $result = [];
 
         foreach ($products as $product) {
+            if ($this->sandbox->isSandboxProvider($product->provider) && ! $this->sandbox->allows($actor)) {
+                continue;
+            }
+
             $provider = $this->registry->get($product->provider);
 
             if ($provider === null || ! $provider->isConfigured()) {

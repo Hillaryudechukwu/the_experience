@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
-import { Pressable, TextInput, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { AccessibilityInfo, Pressable, TextInput, View } from 'react-native';
 
 import { ApiError, API_URL } from '../src/api/client';
 import { useSearch } from '../src/api/hooks';
 import { ExperienceCardView } from '../src/components/ExperienceCard';
 import { Icon } from '../src/components/Icon';
 import {
+  Button,
   Chip,
   EmptyState,
   Gutter,
@@ -17,6 +18,7 @@ import {
   SectionHeader,
   T,
 } from '../src/components/primitives';
+import { useSession } from '../src/store/session';
 import { radius, space, useTheme } from '../src/theme';
 import { useBackTo } from '../src/lib/navigation';
 import { useDebounced } from '../src/lib/useDebounced';
@@ -36,6 +38,42 @@ function searchFailureMessage(error: unknown): string {
   }
 
   return `Could not reach the search service at ${API_URL}. Check your connection and try again.`;
+}
+
+function has(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== false && value !== '' && !(Array.isArray(value) && value.length === 0);
+}
+
+const plain = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * What an empty result should say.
+ *
+ * "Try expanding the distance, the budget or the time" is only honest when the
+ * search had a distance, a budget or a time in it. A sentence that read as
+ * plain words had nothing to relax, and telling the traveller otherwise sent
+ * them hunting for a setting that was never on.
+ */
+function emptyAdvice(
+  interpreted: { understood_as: string[]; filters: Record<string, unknown> } | undefined,
+  query: string,
+): { freeText: boolean; relax: string[] } {
+  const understood = (interpreted?.understood_as ?? []).filter((token) => plain(token) !== plain(query));
+  const filters = interpreted?.filters ?? {};
+
+  const relax = [
+    has(filters.max_price_minor) || filters.free_only === true ? 'the budget' : null,
+    has(filters.radius_metres) ? 'the distance' : null,
+    has(filters.window_minutes) ? 'the time you have' : null,
+  ].filter((entry): entry is string => entry !== null);
+
+  return { freeText: !!interpreted && understood.length === 0 && relax.length === 0, relax };
+}
+
+function joinList(items: string[]): string {
+  if (items.length <= 1) return items.join('');
+
+  return `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`;
 }
 
 /**
@@ -66,6 +104,20 @@ export default function Search() {
   const search = useSearch(submitted, submitted.length > 2);
   const results = search.data?.data ?? [];
   const interpreted = search.data?.interpreted;
+  const city = useSession((state) => state.destinationName);
+  const searched = submitted.length > 2 && !search.isLoading && !search.isError && !!search.data;
+  const advice = emptyAdvice(interpreted, submitted);
+
+  /* A screen reader cannot see the list change, so say what came back. */
+  useEffect(() => {
+    if (!searched) return;
+
+    AccessibilityInfo.announceForAccessibility(
+      results.length === 0
+        ? `No matches for ${submitted}`
+        : `${results.length} ${results.length === 1 ? 'experience fits' : 'experiences fit'} this`,
+    );
+  }, [searched, results.length, submitted]);
 
   /* Tapping an example, or clearing: both should take effect at once. */
   const run = (text: string) => {
@@ -228,12 +280,25 @@ export default function Search() {
         </Gutter>
       ) : null}
 
-      {submitted.length > 2 && !search.isLoading && !search.isError && results.length === 0 ? (
+      {searched && results.length === 0 ? (
         <Gutter>
-          <EmptyState
-            title="Nothing strong fits all your filters"
-            body="Try expanding the distance, the budget or the time you have."
-          />
+          {advice.freeText ? (
+            <EmptyState
+              title={`No matches for ‘${submitted}’${city ? ` in ${city}` : ''}`}
+              body="Check the spelling, try fewer or simpler words, or clear the search and start again."
+              action={<Button label="Clear search" tone="secondary" onPress={() => run('')} />}
+            />
+          ) : (
+            <EmptyState
+              title="Nothing strong fits all your filters"
+              body={
+                advice.relax.length > 0
+                  ? `Try relaxing ${joinList(advice.relax)}, or change what you typed.`
+                  : 'Try fewer words, or take out one of the things we picked up above.'
+              }
+              action={<Button label="Clear search" tone="secondary" onPress={() => run('')} />}
+            />
+          )}
         </Gutter>
       ) : null}
     </Screen>

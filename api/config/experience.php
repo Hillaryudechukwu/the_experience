@@ -637,6 +637,14 @@ return [
 
     'providers' => [
         'ticket' => env('EXPERIENCE_TICKET_PROVIDER', 'deeplink'),
+        /*
+         * Sandbox ticketing is for authorised test accounts and non-production
+         * environments only. Ordinary travellers must never see or book it in
+         * production — even when SBX-* products remain in the catalogue for QA.
+         */
+        'sandbox' => [
+            'expose_in_production' => (bool) env('SANDBOX_TICKETS_IN_PRODUCTION', false),
+        ],
         'circuit_breaker' => [
             'failure_threshold' => 5,
             'open_seconds' => 120,

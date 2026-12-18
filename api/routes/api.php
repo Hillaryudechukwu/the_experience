@@ -137,13 +137,16 @@ Route::middleware(['guest.actor', 'throttle:api'])->group(function () {
         Route::get('trips/{trip}', [TripController::class, 'show']);
         Route::post('trips/{trip}/generate-itinerary', [TripController::class, 'generateItinerary']);
         Route::post('trips/{trip}/items', [ItineraryItemController::class, 'storeOnTrip']);
+        Route::get('trips/{trip}/schedule-preview', [ItineraryItemController::class, 'schedulePreview']);
         Route::post('trips/{trip}/replan', [TripController::class, 'replan']);
+        Route::post('trips/{trip}/review', [TripController::class, 'review']);
         Route::post('trips/{trip}/itineraries/{itinerary}/accept', [TripController::class, 'acceptReplan']);
 
         Route::post('itineraries/{itinerary}/items', [ItineraryItemController::class, 'store']);
         Route::post('itineraries/{itinerary}/date-night', [ItineraryItemController::class, 'storeDateNight']);
         Route::patch('itinerary-items/{item}', [ItineraryItemController::class, 'update']);
         Route::delete('itinerary-items/{item}', [ItineraryItemController::class, 'destroy']);
+        Route::post('itinerary-items/restore', [ItineraryItemController::class, 'restore']);
 
         Route::get('bookings', [BookingController::class, 'index']);
         Route::post('bookings', [BookingController::class, 'store']);

@@ -30,6 +30,29 @@ test('typing a place name returns and renders the matching experience', async ({
   expect(responses).toContain(200);
 });
 
+test('unknown text shows a no-match message rather than filter advice', async ({ seeded: page }) => {
+  await page.route('**/api/discovery/search', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: [],
+        interpreted: { understood_as: [], filters: {}, query: 'zzzznotaplace999' },
+        notice: null,
+        recommendation_set_id: null,
+      }),
+      headers: { 'access-control-allow-origin': '*' },
+    });
+  });
+
+  await settle(page, '/search');
+  await page.getByPlaceholder('What do you feel like doing?').fill('zzzznotaplace999');
+
+  await expect(page.getByText(/No matches for/i)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('Nothing strong fits all your filters')).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Clear search' })).toBeVisible();
+});
+
 test('a failed search explains the problem and can be retried', async ({ seeded: page }) => {
   let unavailable = true;
 

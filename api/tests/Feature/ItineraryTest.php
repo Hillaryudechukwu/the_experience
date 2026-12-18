@@ -106,6 +106,9 @@ class ItineraryTest extends TestCase
             'experience_id' => $experienceId,
             'date' => $date->toDateString(),
             'starts_at' => $date->setTime(10, 0)->toIso8601String(),
+            /* The planner may already have placed this place; this case is about
+               the anchor clash, not the repeat-visit prompt. */
+            'repeat_mode' => 'add_another',
         ], ['X-Guest-Token' => $guest->token]);
 
         $response->assertStatus(422);
@@ -470,6 +473,7 @@ class ItineraryTest extends TestCase
             'experience_id' => $experienceId,
             'date' => $date->toDateString(),
             'starts_at' => $date->setTime(17, 30)->toIso8601String(),
+            'repeat_mode' => 'add_another',
         ], ['X-Guest-Token' => $guest->token])->assertCreated();
     }
 
