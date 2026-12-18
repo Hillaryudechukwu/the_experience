@@ -90,8 +90,12 @@ final readonly class PlanReviewService
                     'travel_after_minutes' => max(0, (int) ($next?->travel_minutes_from_previous ?? 0)),
                 ]);
 
+                /* Unknown hours are a gap in what could be checked, not a
+                   conflict: they mark the review partial and are not issues. */
                 if ($result['code'] === 'hours_unconfirmed') {
                     $incomplete = true;
+
+                    continue;
                 }
 
                 if (! $result['ok']) {

@@ -38,4 +38,15 @@ class SandboxIsolationTest extends TestCase
         $this->assertFalse($access->allows(new Actor(userId: $ordinary->id)));
         $this->assertTrue($access->allows(new Actor(userId: $tester->id)));
     }
+
+    public function test_production_flag_shows_sandbox_to_signed_in_accounts_too(): void
+    {
+        $this->app['env'] = 'production';
+        config(['experience.providers.sandbox.expose_in_production' => true]);
+        config(['experience.billing.tester_emails' => ['qa@example.com']]);
+
+        $ordinary = User::factory()->create(['email' => 'traveller@example.com']);
+
+        $this->assertTrue(app(SandboxAccess::class)->allows(new Actor(userId: $ordinary->id)));
+    }
 }

@@ -157,4 +157,34 @@ class VisitWindowValidatorTest extends TestCase
 
         $this->assertTrue($result['ok']);
     }
+
+    public function test_after_midnight_visit_counts_the_previous_evening_even_when_today_opens_too(): void
+    {
+        $hours = new OpeningHours([
+            'fri' => [['18:00', '02:00']],
+            'sat' => [['18:00', '02:00']],
+        ]);
+
+        $result = $this->validator->validate(
+            $hours,
+            CarbonImmutable::parse('2026-12-26 01:00', 'Asia/Bangkok'),
+            45,
+        );
+
+        $this->assertTrue($result['ok'], $result['message']);
+    }
+
+    public function test_a_day_with_no_hours_of_its_own_is_closed_after_the_spill_ends(): void
+    {
+        $hours = new OpeningHours(['fri' => [['09:00', '17:00']]]);
+
+        $result = $this->validator->validate(
+            $hours,
+            CarbonImmutable::parse('2026-12-26 14:00', 'Asia/Bangkok'),
+            60,
+        );
+
+        $this->assertFalse($result['ok']);
+        $this->assertSame('closed', $result['code']);
+    }
 }

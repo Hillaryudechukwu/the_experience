@@ -245,7 +245,7 @@ export default function TripScreen() {
     try {
       await restoreItem.mutateAsync({ token, tripId: session.tripId });
     } catch {
-      /* useRestoreTripItem already alerts; the token is spent either way */
+      /* useRestoreTripItem already alerts. The server keeps the token after a refusal, but the plan has moved on by then, so the offer is withdrawn. */
     } finally {
       setUndo(null);
     }

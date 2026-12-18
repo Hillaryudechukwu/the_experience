@@ -52,7 +52,7 @@ class ItineraryItemController extends ApiController
         $experience = Experience::with('place')->findOrFail($data['experience_id']);
         $starts = $this->localStart($model, $data['starts_at'], $data['date']);
 
-        if ($replay = $this->replayedItem($data['operation_id'] ?? null, 'itinerary.item.add')) {
+        if ($replay = $this->replayedItem($this->operationKey($request, $data['operation_id'] ?? null), 'itinerary.item.add')) {
             return response()->json(['data' => $this->present($replay)], 201);
         }
 
@@ -105,7 +105,7 @@ class ItineraryItemController extends ApiController
             );
         };
 
-        $item = $this->once($request, $data['operation_id'] ?? null, 'itinerary.item.add', [
+        $item = $this->once($request, $this->operationKey($request, $data['operation_id'] ?? null), 'itinerary.item.add', [
             'itinerary' => $model->id,
             'experience_id' => $data['experience_id'],
             'date' => $data['date'],
@@ -145,7 +145,7 @@ class ItineraryItemController extends ApiController
         );
         $experience = Experience::with('place')->findOrFail($data['experience_id']);
 
-        if ($replay = $this->replayedItem($data['operation_id'] ?? null, 'itinerary.item.add_on_trip')) {
+        if ($replay = $this->replayedItem($this->operationKey($request, $data['operation_id'] ?? null), 'itinerary.item.add_on_trip')) {
             return response()->json(['data' => $this->present($replay)], 201);
         }
 
@@ -223,7 +223,7 @@ class ItineraryItemController extends ApiController
         };
 
         $startsHint = isset($data['starts_at']) ? $data['starts_at'] : 'auto';
-        $item = $this->once($request, $data['operation_id'] ?? null, 'itinerary.item.add_on_trip', [
+        $item = $this->once($request, $this->operationKey($request, $data['operation_id'] ?? null), 'itinerary.item.add_on_trip', [
             'trip' => $model->id,
             'experience_id' => $data['experience_id'],
             'date' => $day,
@@ -342,9 +342,28 @@ class ItineraryItemController extends ApiController
                 );
 
             $duration = (int) CarbonImmutable::parse($model->starts_at)->diffInMinutes(CarbonImmutable::parse($model->ends_at));
-            $ends = isset($data['ends_at'])
-                ? CarbonImmutable::parse($data['ends_at'], $timezone)
-                : $starts->addMinutes(max(1, $duration));
+            $ends = $starts->addMinutes(max(1, $duration));
+            if (isset($data['ends_at'])) {
+                /* Only the end's time of day is taken: it follows the start onto
+                   the target day, and past midnight when it is earlier than it. */
+                $given = CarbonImmutable::parse($data['ends_at'], $timezone)->setTimezone($timezone);
+                $ends = $starts->setTime($given->hour, $given->minute, $given->second);
+                if ($ends <= $starts) {
+                    $ends = $ends->addDay();
+                }
+            }
+
+            /* Locking or unlocking leaves the stop where it is, so there is
+               nothing to check: a stop at a place whose hours are unknown, or
+               one the planner placed, must still be lockable. */
+            $timesChanged = isset($data['date']) || isset($data['starts_at']) || isset($data['ends_at']);
+            if (! $timesChanged) {
+                if (array_key_exists('locked', $data)) {
+                    $model->update(['locked' => (bool) $data['locked']]);
+                }
+
+                return $model->fresh();
+            }
 
             if ($model->experience_id !== null) {
                 $this->assertVisitWindow(
@@ -378,7 +397,7 @@ class ItineraryItemController extends ApiController
             return $model->fresh();
         };
 
-        $updated = $this->once($request, $data['operation_id'] ?? null, 'itinerary.item.update', [
+        $updated = $this->once($request, $this->operationKey($request, $data['operation_id'] ?? null), 'itinerary.item.update', [
             'item' => $model->id,
             'date' => $data['date'] ?? null,
             'starts_at' => $data['starts_at'] ?? null,
@@ -445,7 +464,10 @@ class ItineraryItemController extends ApiController
 
         $actor = $this->actor($request);
         $key = $this->undoCacheKey($actor->key(), $data['token']);
-        $snapshot = Cache::pull($key);
+        /* Read, not pulled: a refusal below (an anchor now in the way) must
+           leave the token usable until it expires. It is forgotten only once
+           the stop is back. */
+        $snapshot = Cache::get($key);
 
         if (! is_array($snapshot)) {
             return response()->json([
@@ -456,30 +478,32 @@ class ItineraryItemController extends ApiController
         $itinerary = Itinerary::with('trip.journey.destination', 'trip.journey.anchors', 'days')->findOrFail($snapshot['itinerary_id']);
         $this->assertOwned($request, $itinerary);
 
-        if ((int) $itinerary->version !== (int) $snapshot['plan_version']) {
+        /* A replan accepted since the removal makes another itinerary current
+           without changing this one's version, so both are checked: undo
+           must never write into a plan the traveller no longer sees. */
+        if (! $itinerary->is_current || (int) $itinerary->version !== (int) $snapshot['plan_version']) {
+            Cache::forget($key);
+
             return response()->json([
                 'message' => 'The plan changed after this removal, so undo would overwrite later edits.',
             ], 409);
         }
 
-        if ($snapshot['experience_id']) {
-            $experience = Experience::with('place')->find($snapshot['experience_id']);
-            if ($experience !== null) {
-                $starts = CarbonImmutable::parse($snapshot['starts_at'])->setTimezone(
-                    $itinerary->trip->journey->destination->timezone ?? 'UTC',
-                );
-                $ends = CarbonImmutable::parse($snapshot['ends_at'])->setTimezone(
-                    $itinerary->trip->journey->destination->timezone ?? 'UTC',
-                );
-                $this->assertVisitWindow(
-                    $experience,
-                    $starts,
-                    max(1, (int) $starts->diffInMinutes($ends)),
-                    true,
-                );
-                $this->assertNoAnchorClash($itinerary, new TimeWindow($starts, $ends));
-            }
+        /* A second tap on Undo, or a retry after a dropped response. */
+        if ($already = ItineraryItem::query()->find($snapshot['id'])) {
+            Cache::forget($key);
+
+            return response()->json(['data' => $this->present($already)], 201);
         }
+
+        /* The stop goes back exactly where it was, so its opening hours are not
+           re-judged: a planner-placed stop the validator would now refuse must
+           still come back. Only a fixed commitment added since can block it. */
+        $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
+        $this->assertNoAnchorClash($itinerary, new TimeWindow(
+            CarbonImmutable::parse($snapshot['starts_at'])->setTimezone($timezone),
+            CarbonImmutable::parse($snapshot['ends_at'])->setTimezone($timezone),
+        ));
 
         $day = $itinerary->days()->firstOrCreate(
             ['date' => $snapshot['date']],
@@ -498,6 +522,8 @@ class ItineraryItemController extends ApiController
             'locked' => $snapshot['locked'],
             'times_in_utc' => true,
         ]);
+
+        Cache::forget($key);
 
         return response()->json(['data' => $this->present($item)], 201);
     }
@@ -532,7 +558,7 @@ class ItineraryItemController extends ApiController
         }
 
         $hours = new OpeningHours($experience->place?->opening_hours);
-        $duration = max(30, (int) $experience->expected_duration_minutes);
+        $duration = $this->visitMinutes($experience);
         $existing = [];
         $itinerary = $model->currentItinerary();
         if ($itinerary !== null) {
@@ -638,7 +664,7 @@ class ItineraryItemController extends ApiController
         string $reason,
         bool $acknowledgeUnconfirmedHours = false,
     ): ItineraryItem {
-        $ends ??= $starts->addMinutes($experience->expected_duration_minutes);
+        $ends ??= $starts->addMinutes($this->visitMinutes($experience));
         $duration = max(1, (int) $starts->diffInMinutes($ends));
 
         $this->assertVisitWindow($experience, $starts, $duration, $acknowledgeUnconfirmedHours);
@@ -789,6 +815,31 @@ class ItineraryItemController extends ApiController
         $id = $result['response']['id'] ?? null;
 
         return is_string($id) ? ItineraryItem::findOrFail($id) : $operation();
+    }
+
+    /**
+     * How long a visit is planned for. The preview and the add both use this,
+     * so a slot shown as fitting is checked for the same length on add.
+     */
+    private function visitMinutes(Experience $experience): int
+    {
+        $minutes = (int) $experience->expected_duration_minutes;
+
+        return $minutes > 0 ? $minutes : 60;
+    }
+
+    /**
+     * The client's operation id, made the caller's own: two travellers who
+     * happen to send the same id must never replay each other's stops. Hashed
+     * so it fits the key column whatever the id's length.
+     */
+    private function operationKey(Request $request, ?string $operationId): ?string
+    {
+        if ($operationId === null || $operationId === '') {
+            return null;
+        }
+
+        return hash('sha256', $this->actor($request)->key().'|'.$operationId);
     }
 
     private function undoCacheKey(string $actorKey, string $token): string

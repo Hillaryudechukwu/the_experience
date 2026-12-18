@@ -20,8 +20,9 @@ final readonly class SandboxAccess
             return true;
         }
 
+        /* Turned on deliberately for a production QA window: everyone sees it. */
         if ((bool) config('experience.providers.sandbox.expose_in_production', false)) {
-            return $actor === null || $this->entitlements->isTester($actor);
+            return true;
         }
 
         return $actor !== null && $this->entitlements->isTester($actor);

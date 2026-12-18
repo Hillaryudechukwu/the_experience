@@ -641,6 +641,8 @@ return [
          * Sandbox ticketing is for authorised test accounts and non-production
          * environments only. Ordinary travellers must never see or book it in
          * production — even when SBX-* products remain in the catalogue for QA.
+         * Testers always see it; SANDBOX_TICKETS_IN_PRODUCTION=true shows it to
+         * every account, so only set it for a short, deliberate QA window.
          */
         'sandbox' => [
             'expose_in_production' => (bool) env('SANDBOX_TICKETS_IN_PRODUCTION', false),

@@ -58,11 +58,15 @@ final readonly class VisitWindowValidator
             );
         }
 
-        $windows = $hours->windowsOn($startsAt->startOfDay());
-        /* Overnight visits that began the previous evening. */
-        if ($windows === []) {
-            $windows = $hours->windowsOn($startsAt->subDay()->startOfDay());
-        }
+        $dayStart = $startsAt->startOfDay();
+        /* The previous evening's opening can run past midnight into this
+           date (a night market open 18:00–02:00), whether or not this date
+           has openings of its own. */
+        $spill = array_values(array_filter(
+            $hours->windowsOn($dayStart->subDay()),
+            fn (TimeWindow $window) => $window->end > $dayStart,
+        ));
+        $windows = [...$spill, ...$hours->windowsOn($dayStart)];
 
         $evidence['open_intervals'] = array_map(
             fn (TimeWindow $window) => [
