@@ -76,6 +76,7 @@ class RecommendationService
         $flags = $this->offers->liveAvailabilityFlags(
             array_map(fn ($c) => $c->experience->id, $shortlist),
             $context->now,
+            $actor,
         );
 
         foreach ($shortlist as $candidate) {

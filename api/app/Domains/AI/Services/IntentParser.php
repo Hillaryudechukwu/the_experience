@@ -110,20 +110,28 @@ class IntentParser
             'shopping' => ['shopping', 'shops', 'market stalls'],
         ];
 
-        foreach ($categoryMap as $category => $words) {
-            foreach ($words as $word) {
-                if (! Str::contains($text, $word)) {
-                    continue;
-                }
+        /* "Museum Siam" contains a category word and is still a place name.
+           Treating it as "any museum" hides the venue the traveller typed.
+           "somewhere to eat" is two leftover words and is still a food request. */
+        $namedPlace = $this->freeText($text);
+        $looksLikePlaceName = $namedPlace !== null && $this->looksLikePlaceName($namedPlace, $categoryMap);
 
-                /* "I don't want another museum" is a filter too — just an inverted one. */
-                if ($this->isNegated($text, $word)) {
-                    $intent['filters']['exclude_categories'][] = $category;
-                    $intent['echo'][] = 'no '.str_replace('_', ' ', $category);
-                } else {
-                    $intent['filters']['categories'][] = $category;
+        if (! $looksLikePlaceName) {
+            foreach ($categoryMap as $category => $words) {
+                foreach ($words as $word) {
+                    if (! Str::contains($text, $word)) {
+                        continue;
+                    }
+
+                    /* "I don't want another museum" is a filter too — just an inverted one. */
+                    if ($this->isNegated($text, $word)) {
+                        $intent['filters']['exclude_categories'][] = $category;
+                        $intent['echo'][] = 'no '.str_replace('_', ' ', $category);
+                    } else {
+                        $intent['filters']['categories'][] = $category;
+                    }
+                    break;
                 }
-                break;
             }
         }
 
@@ -179,8 +187,8 @@ class IntentParser
            words appear in the title, and match nothing. */
         $structured = array_diff_key($intent['filters'], array_flip(['radius_metres', 'tonight']));
 
-        if ($structured === [] && $intent['window_minutes'] === null && $intent['mood'] === null) {
-            $intent['filters']['query'] = $this->freeText($text);
+        if ($looksLikePlaceName || ($structured === [] && $intent['window_minutes'] === null && $intent['mood'] === null)) {
+            $intent['filters']['query'] = $namedPlace;
         }
 
         return array_filter($intent, fn ($v) => $v !== null && $v !== []) + ['kind' => $intent['kind'], 'filters' => array_filter($intent['filters'], fn ($v) => $v !== null), 'echo' => $intent['echo'], 'window_minutes' => $intent['window_minutes'], 'mood' => $intent['mood']];
@@ -191,7 +199,42 @@ class IntentParser
         $stripped = preg_replace('/\b(what|whats|where|when|can|i|me|my|the|a|an|is|are|to|do|for|near|with|something|things|good|best|show|find|any|tonight|this evening|later)\b/', ' ', $text);
         $stripped = trim(preg_replace('/\s+/', ' ', (string) $stripped));
 
-        return mb_strlen($stripped) >= 4 && str_word_count($stripped) <= 4 ? $stripped : null;
+        return mb_strlen($stripped) >= 4 && $this->wordCount($stripped) <= 4 ? $stripped : null;
+    }
+
+    /** `str_word_count` ignores non-Latin scripts, so Thai queries were treated as unstructured browsing. */
+    private function wordCount(string $text): int
+    {
+        $words = preg_split('/\s+/u', trim($text), -1, PREG_SPLIT_NO_EMPTY);
+
+        return is_array($words) ? count($words) : 0;
+    }
+
+    /**
+     * A place name keeps a distinctive token after category and mood words
+     * are removed. Generic leftovers such as "somewhere eat" do not.
+     *
+     * @param  array<string, list<string>>  $categoryMap
+     */
+    private function looksLikePlaceName(string $namedPlace, array $categoryMap): bool
+    {
+        if ($this->wordCount($namedPlace) < 2) {
+            return false;
+        }
+
+        $remainder = ' '.$namedPlace.' ';
+        foreach ($categoryMap as $words) {
+            foreach ($words as $word) {
+                $remainder = str_replace(' '.$word.' ', ' ', $remainder);
+            }
+        }
+        foreach (config('experience.moods') as $mood) {
+            $remainder = str_replace(' '.$mood.' ', ' ', $remainder);
+        }
+        $remainder = preg_replace('/\b(somewhere|anywhere|nearby|please|now|here|there|out|eat)\b/', ' ', $remainder);
+        $remainder = trim(preg_replace('/\s+/', ' ', (string) $remainder));
+
+        return $remainder !== '';
     }
 
     /** True when the phrase is preceded by a refusal, e.g. "not another museum". */

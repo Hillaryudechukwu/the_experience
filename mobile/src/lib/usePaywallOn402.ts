@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 
 import { ApiError } from '../api/client';
 import { keys } from '../api/hooks';
@@ -19,6 +19,7 @@ import { keys } from '../api/hooks';
 export function usePaywallOn402() {
   const client = useQueryClient();
   const router = useRouter();
+  const pathname = usePathname();
 
   useEffect(() => {
     return client.getQueryCache().subscribe((event) => {
@@ -29,8 +30,8 @@ export function usePaywallOn402() {
 
       /* Re-ask before deciding. The refusal is the server's, and the reason
          for it belongs on the paywall — pending, paused, or simply over. */
-      void client.invalidateQueries({ queryKey: keys.entitlement() });
-      router.replace('/paywall');
+      void client.invalidateQueries({ queryKey: ['entitlement'] });
+      router.replace({ pathname: '/paywall', params: { next: pathname || '/(tabs)/trip' } });
     });
-  }, [client, router]);
+  }, [client, pathname, router]);
 }

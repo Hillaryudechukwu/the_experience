@@ -148,7 +148,7 @@ class OfferService
     }
 
     /** @return array<string, bool> experience_id => has at least one live, bookable slot today */
-    public function liveAvailabilityFlags(array $experienceIds, CarbonImmutable $day): array
+    public function liveAvailabilityFlags(array $experienceIds, CarbonImmutable $day, ?Actor $actor = null): array
     {
         if ($experienceIds === []) {
             return [];
@@ -163,6 +163,10 @@ class OfferService
 
         foreach ($products as $experienceId => $group) {
             foreach ($group as $product) {
+                if ($this->sandbox->isSandboxProvider($product->provider) && ! $this->sandbox->allows($actor)) {
+                    continue;
+                }
+
                 $provider = $this->registry->get($product->provider);
 
                 if ($provider === null

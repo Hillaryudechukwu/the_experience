@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Api;
 use App\Domains\Itineraries\Services\ItineraryPlanner;
 use App\Domains\Itineraries\Services\ItineraryReplanner;
 use App\Domains\Itineraries\Services\PlanReviewService;
+use App\Domains\Itineraries\Services\RepeatAcknowledgementMap;
 use App\Domains\Journeys\Models\Journey;
 use App\Domains\Places\Support\ImageUrl;
 use App\Domains\Trips\Models\Itinerary;
@@ -20,6 +21,7 @@ class TripController extends ApiController
         private readonly ItineraryPlanner $planner,
         private readonly ItineraryReplanner $replanner,
         private readonly PlanReviewService $planReview,
+        private readonly RepeatAcknowledgementMap $repeatAcks,
     ) {}
 
     public function store(Request $request): JsonResponse
@@ -62,9 +64,14 @@ class TripController extends ApiController
             $this->assertPlannableSpan($options['from'], $options['to'], 'to');
         }
 
+        $previous = $model->currentItinerary()?->load(['days.items', 'trip.journey.destination']);
         $itinerary = $this->planner->generate($this->actor($request), $model, $options);
+        $mapped = $this->repeatAcks->remap($previous, $itinerary->load(['days.items', 'trip.journey.destination']));
+        if ($mapped !== []) {
+            $itinerary->update(['repeat_acknowledgements' => $mapped]);
+        }
 
-        return response()->json(['data' => $this->presentItinerary($itinerary)], 201);
+        return response()->json(['data' => $this->presentItinerary($itinerary->fresh(['days.items']))], 201);
     }
 
     /** Spec s8.3 — propose changes, never apply them silently. */
@@ -114,7 +121,36 @@ class TripController extends ApiController
             ]);
         }
 
-        return response()->json(['data' => $this->planReview->review($itinerary)]);
+        try {
+            return response()->json(['data' => $this->planReview->review($itinerary)]);
+        } catch (\Throwable) {
+            return response()->json([
+                'data' => [
+                    'checked_at' => now()->toIso8601String(),
+                    'coverage' => 'partial',
+                    'issues' => [],
+                    'summary' => 'The plan check did not finish. Nothing was marked as clear.',
+                    'all_clear' => false,
+                    'entries_checked' => 0,
+                ],
+            ]);
+        }
+    }
+
+    public function acknowledgeRepeats(Request $request, string $trip): JsonResponse
+    {
+        $data = $request->validate([
+            'entry_ids' => ['required', 'array', 'min:1'],
+            'entry_ids.*' => ['uuid'],
+        ]);
+
+        $model = $this->find($request, $trip);
+        $itinerary = $model->currentItinerary();
+        abort_if($itinerary === null, 422, 'There is no saved plan to review yet.');
+
+        $this->planReview->acknowledgeRepeats($itinerary, $data['entry_ids']);
+
+        return response()->json(['data' => $this->planReview->review($itinerary->fresh(['days.items', 'trip.journey.destination', 'trip.journey.anchors']))]);
     }
 
     private function find(Request $request, string $id): Trip
@@ -142,6 +178,7 @@ class TripController extends ApiController
         return [
             'id' => $itinerary->id,
             'version' => $itinerary->version,
+            'edit_revision' => (int) ($itinerary->edit_revision ?? 0),
             'is_current' => $itinerary->is_current,
             'generated_at' => $itinerary->generated_at->toIso8601String(),
             'engine_version' => $itinerary->engine_version,

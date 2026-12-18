@@ -469,11 +469,17 @@ class ItineraryTest extends TestCase
 
         $experienceId = $trip->journey->destination->experiences()->first()->id;
 
+        /* Generation now fills the afternoon, so clear flexible stops and keep
+           the anchors. 17:30 is then free of commitments; travel to the dinner
+           anchor is unknown because that anchor has no coordinates. */
+        $itinerary->days->flatMap->items->where('kind', 'experience')->each->delete();
+
         $this->postJson("/api/itineraries/{$itinerary->id}/items", [
             'experience_id' => $experienceId,
             'date' => $date->toDateString(),
             'starts_at' => $date->setTime(17, 30)->toIso8601String(),
             'repeat_mode' => 'add_another',
+            'acknowledgements' => ['travel_unconfirmed'],
         ], ['X-Guest-Token' => $guest->token])->assertCreated();
     }
 

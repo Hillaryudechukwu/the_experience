@@ -143,11 +143,13 @@ export default function MapScreen() {
           <Note>Nothing to plot yet. Pick a city on the Discover tab first.</Note>
         </Gutter>
       ) : (
-        <MapCanvas
-          html={html}
-          background={colors.background.base}
-          onSelect={(id) => setSelected(cards.find((card) => card.id === id) ?? null)}
-        />
+        <View style={{ flex: 1, paddingBottom: 88 }}>
+          <MapCanvas
+            html={html}
+            background={colors.background.base}
+            onSelect={(id) => setSelected(cards.find((card) => card.id === id) ?? null)}
+          />
+        </View>
       )}
 
       {/* ── Selected pin sheet ─────────────────────────────────────────── */}

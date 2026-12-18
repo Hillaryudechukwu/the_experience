@@ -31,16 +31,24 @@ class BookingClassificationTest extends TestCase
         $product = ProviderProduct::query()->where('provider', 'sandbox')->where('is_active', true)->firstOrFail();
 
         $past = $this->booking($actor, $product, BookingState::Confirmed, CarbonImmutable::parse('2026-10-15 10:00:00', 'Europe/London'));
+        $november = $this->booking($actor, $product, BookingState::Confirmed, CarbonImmutable::parse('2026-11-07 10:00:00', 'Europe/London'));
         $future = $this->booking($actor, $product, BookingState::Confirmed, CarbonImmutable::parse('2026-12-20 10:00:00', 'Europe/London'));
+        $ongoing = $this->booking($actor, $product, BookingState::Confirmed, CarbonImmutable::parse('2026-12-18 12:00:00', 'Europe/London'));
         $cancelled = $this->booking($actor, $product, BookingState::Cancelled, CarbonImmutable::parse('2026-12-22 10:00:00', 'Europe/London'));
+        $refunded = $this->booking($actor, $product, BookingState::Refunded, CarbonImmutable::parse('2026-12-21 10:00:00', 'Europe/London'));
 
         $service = app(BookingService::class);
 
         $this->assertSame('history', $service->payload($past->load('items'))['bucket']);
+        $this->assertSame('history', $service->payload($november->load('items'))['bucket']);
         $this->assertSame('upcoming', $service->payload($future->load('items'))['bucket']);
+        $this->assertSame('upcoming', $service->payload($ongoing->load('items'))['bucket']);
         $this->assertSame('history', $service->payload($cancelled->load('items'))['bucket']);
+        $this->assertSame('history', $service->payload($refunded->load('items'))['bucket']);
         $this->assertFalse($service->payload($past->load('items'))['cancellation']['eligible']);
+        $this->assertFalse($service->payload($november->load('items'))['cancellation']['eligible']);
         $this->assertTrue($service->payload($future->load('items'))['cancellation']['eligible']);
+        $this->assertFalse($service->payload($refunded->load('items'))['cancellation']['eligible']);
 
         CarbonImmutable::setTestNow();
     }

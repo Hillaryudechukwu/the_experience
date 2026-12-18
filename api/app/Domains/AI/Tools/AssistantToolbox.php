@@ -97,7 +97,7 @@ class AssistantToolbox
             'get_weather' => $this->weather($actor, $context),
             'get_city_essentials' => $this->essentials($actor, $arguments, $context),
             'get_experience' => $this->experience($arguments['experience_id'] ?? ''),
-            'get_availability' => $this->availability($arguments['experience_id'] ?? ''),
+            'get_availability' => $this->availability($arguments['experience_id'] ?? '', $actor),
             'get_itinerary' => $this->itinerary($actor, $context),
             default => ['error' => "Unknown tool: {$name}"],
         };
@@ -192,7 +192,7 @@ class AssistantToolbox
         return ['available' => true, 'experience' => $this->presenter->detail($experience)];
     }
 
-    public function availability(string $id): array
+    public function availability(string $id, ?Actor $actor = null): array
     {
         $experience = Experience::find($id);
 
@@ -202,7 +202,7 @@ class AssistantToolbox
 
         return [
             'available' => true,
-            'availability' => $this->offers->availabilityFor($experience, CarbonImmutable::now(), 2),
+            'availability' => $this->offers->availabilityFor($experience, CarbonImmutable::now(), 2, $actor),
         ];
     }
 

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, useWindowDimensions, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { useEntitlement, useLogout, useProfile } from '../src/api/hooks';
 import { BRAND } from '../src/brand';
@@ -65,10 +65,16 @@ export default function Paywall() {
   /* Onboarding leaves a journey but no trip — the trip is the paid part.
      Ready is the screen that creates it and builds the plan, so a month
      bought straight after setup goes there rather than to an empty Home. */
+  const params = useLocalSearchParams<{ next?: string }>();
   const enterApp = useCallback(() => {
+    const next = typeof params.next === 'string' && params.next.startsWith('/') ? params.next : null;
+    if (next && next !== '/paywall') {
+      router.replace(next as '/(tabs)');
+      return;
+    }
     const { journeyId, tripId } = useSession.getState();
     router.replace(journeyId && !tripId ? '/onboarding/ready' : '/(tabs)');
-  }, [router]);
+  }, [params.next, router]);
 
   /* Fresh purchase / restore: celebrate before entering the product. */
   const showConfirmation = useCallback(

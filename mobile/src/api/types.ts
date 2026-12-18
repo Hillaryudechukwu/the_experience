@@ -444,6 +444,7 @@ export type ItineraryItem = {
 export type Itinerary = {
   id: string;
   version: number;
+  edit_revision?: number;
   is_current: boolean;
   generated_at: string;
   engine_version: string;

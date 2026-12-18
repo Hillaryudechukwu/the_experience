@@ -6,6 +6,8 @@ namespace App\Domains\ExternalSources\Providers;
 
 use App\Domains\ExternalSources\Contracts\ExperienceProvider;
 use App\Domains\ExternalSources\Contracts\ProviderCapability;
+use App\Domains\ExternalSources\Contracts\ReportsCancellationStatus;
+use Illuminate\Support\Facades\Cache;
 use App\Domains\ExternalSources\DTO\Availability;
 use App\Domains\ExternalSources\DTO\AvailabilitySlot;
 use App\Domains\ExternalSources\DTO\BookingRequest;
@@ -28,7 +30,7 @@ use Illuminate\Support\Collection;
  * integration is signed. Its data is labelled `sandbox` everywhere it surfaces,
  * so it is never mistaken for a live merchant feed.
  */
-class SandboxTicketProvider implements ExperienceProvider
+class SandboxTicketProvider implements ExperienceProvider, ReportsCancellationStatus
 {
     public function key(): string
     {
@@ -134,7 +136,19 @@ class SandboxTicketProvider implements ExperienceProvider
 
     public function cancelBooking(string $providerBookingId): CancellationResult
     {
+        Cache::put($this->cancelledKey($providerBookingId), true, now()->addDay());
+
         return new CancellationResult(success: true, refundExpected: true);
+    }
+
+    public function cancellationConfirmed(string $providerBookingId): ?bool
+    {
+        return Cache::get($this->cancelledKey($providerBookingId)) === true ? true : false;
+    }
+
+    private function cancelledKey(string $providerBookingId): string
+    {
+        return 'sandbox.cancelled.'.$providerBookingId;
     }
 
     private function toDto(ProviderProduct $product): ExperienceProduct

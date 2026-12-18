@@ -19,6 +19,9 @@ import { elevation, radius, space, typeScale, type ColorTokens, type TypeVariant
 
 /* ── Layout ────────────────────────────────────────────────────────────── */
 
+/** Width Ask occupies at the trailing edge of a tab screen, including its inset. */
+export const ASK_CLEARANCE = 104;
+
 export function Screen({
   children,
   scroll = true,
@@ -48,6 +51,12 @@ export function Screen({
      to, where nothing is scrolling to bring it back. */
   React.useEffect(() => () => setGuideHidden(false), [setGuideHidden]);
 
+  /* Ask is about 80px wide and sits `space.lg` from the right edge. A
+     non-scrolling map has no spare column, so the canvas itself stops short
+     of the button. Scrolling screens keep their full width and reserve the
+     overlap on the rows that can sit beside Ask. */
+  const askClearance = inTabs && !scroll ? ASK_CLEARANCE : 0;
+
   const inner = scroll ? (
     <ScrollView
       /* Deep enough that the floating guide button never sits on top of the
@@ -55,7 +64,10 @@ export function Screen({
          than one that is slightly further away. */
       /* Tab bar, home indicator, and the Ask button. Short of this, the last
          card — and on Plan, the first day — sits underneath them. */
-      contentContainerStyle={[{ paddingBottom: inTabs ? 180 : 132 }, contentStyle]}
+      contentContainerStyle={[
+        { paddingBottom: inTabs ? 180 : 132 },
+        contentStyle,
+      ]}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
       refreshControl={refreshControl}
@@ -75,7 +87,7 @@ export function Screen({
       {children}
     </ScrollView>
   ) : (
-    <View style={[{ flex: 1 }, contentStyle]}>{children}</View>
+    <View style={[{ flex: 1, paddingRight: askClearance }, contentStyle]}>{children}</View>
   );
 
   return (

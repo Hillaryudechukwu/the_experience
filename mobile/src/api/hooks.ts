@@ -45,7 +45,7 @@ export const keys = {
   destination: (slug: string) => ['destination', slug] as const,
   destinationImport: (id: string) => ['destination-import', id] as const,
   profile: () => ['profile'] as const,
-  entitlement: () => ['entitlement'] as const,
+  entitlement: () => ['entitlement', entitlementScope] as const,
   dna: () => ['dna'] as const,
   journey: (id: string) => ['journey', id] as const,
   trip: (id: string) => ['trip', id] as const,
@@ -245,6 +245,13 @@ export type Entitlement = {
   pause_resumes_at: string | null;
   store: 'apple' | 'google' | null;
 };
+
+/** Bumped on sign-in and sign-out so a previous account's in-flight answer cannot land. */
+let entitlementScope = 0;
+
+export function bumpEntitlementScope(): void {
+  entitlementScope += 1;
+}
 
 const entitlementQuery = () => ({
   queryKey: keys.entitlement(),
@@ -476,6 +483,34 @@ export function useExperience(id: string) {
   return useQuery({
     queryKey: keys.experience(id),
     queryFn: () => wrapped(http.get<{ data: ExperienceDetail }>(`/experiences/${id}?${queryString(discoveryPayload())}`)),
+  });
+}
+
+export function useRefreshHours(id: string) {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: () =>
+      wrapped(
+        http.post<{
+          data: {
+            ok: boolean;
+            code: string;
+            message: string;
+            known: boolean;
+            verified_at: string | null;
+          };
+        }>(`/experiences/${id}/refresh-hours`),
+      ),
+    onSuccess: (result) => {
+      if (!result.ok) {
+        showAlert('Opening hours not refreshed', result.message);
+      }
+      void client.invalidateQueries({ queryKey: keys.experience(id) });
+    },
+    onError: () => {
+      showAlert('Opening hours not refreshed', 'The last checked time is unchanged.');
+    },
   });
 }
 
@@ -819,8 +854,10 @@ export type AddTripItemInput = {
   date: string;
   starts_at?: string;
   acknowledge_unconfirmed_hours?: boolean;
+  acknowledgements?: string[];
   repeat_mode?: 'add_another' | 'move_existing';
   move_item_id?: string | null;
+  expected_revision?: number;
   /** Makes a retried tap the same request, not a second stop. */
   operation_id?: string;
 };
@@ -908,6 +945,8 @@ export type UpdateTripItemInput = {
   ends_at?: string;
   locked?: boolean;
   acknowledge_unconfirmed_hours?: boolean;
+  acknowledgements?: string[];
+  expected_revision?: number;
   operation_id?: string;
 };
 
@@ -936,8 +975,8 @@ export function useRemoveTripItem() {
   const client = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ itemId }: { itemId: string; tripId: string | null }) =>
-      http.delete<RemovedItem>(`/itinerary-items/${itemId}`),
+    mutationFn: ({ itemId, expected_revision }: { itemId: string; tripId: string | null; expected_revision?: number }) =>
+      http.delete<RemovedItem>(`/itinerary-items/${itemId}`, expected_revision === undefined ? undefined : { expected_revision }),
     onSuccess: (_data, body) => {
       void client.invalidateQueries({ queryKey: body.tripId ? keys.trip(body.tripId) : ['trip'] });
       void client.invalidateQueries({ queryKey: ['schedule-preview'] });
@@ -981,6 +1020,8 @@ export type PlanReview = {
   summary: string;
   all_clear: boolean;
   entries_checked?: number;
+  unverified?: { entry_id: string; title: string; reason: string }[];
+  revision?: number;
 };
 
 /**
@@ -993,6 +1034,18 @@ export function usePlanReview(tripId: string | null) {
 
   return useMutation({
     mutationFn: () => wrapped(http.post<{ data: PlanReview }>(`/trips/${tripId}/review`, {})),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
+    },
+  });
+}
+
+export function useAcknowledgeRepeats(tripId: string | null) {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: (entryIds: string[]) =>
+      wrapped(http.post<{ data: PlanReview }>(`/trips/${tripId}/review/repeats`, { entry_ids: entryIds })),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
     },
@@ -1067,7 +1120,16 @@ export type BookingSummary = {
   /** When the booked experience starts; absent from older API builds. */
   starts_at?: string | null;
   /** Whether Cancel is on offer, and why not. Absent from older API builds. */
-  cancellation?: { eligible: boolean; reason: string | null };
+  cancellation?: {
+    eligible: boolean;
+    reason: string | null;
+    fee_minor?: number;
+    refund_minor?: number;
+    currency?: string;
+    cutoff_at?: string | null;
+  };
+  starts_at_label?: string | null;
+  pending_cancellation?: boolean;
   items: { id: string; title: string; experience_id: string | null; quantity: number; starts_at: string | null }[];
 };
 
@@ -1085,6 +1147,7 @@ export type CancelBookingResult = BookingSummary & {
   cancellable_here?: boolean;
   message?: string;
   refund_expected?: boolean;
+  pending?: boolean;
 };
 
 export function useBookings() {
@@ -1163,12 +1226,39 @@ export function useCreateBooking() {
   });
 }
 
+export type CancellationQuote = {
+  quote_id: string;
+  quote_hash: string;
+  cancellable: boolean;
+  fee_minor: number;
+  refund_minor: number;
+  paid_minor: number;
+  currency: string;
+  cutoff_at: string | null;
+  expires_at: string;
+  reason: string | null;
+};
+
 export function useCancelBooking() {
   const client = useQueryClient();
 
   return useMutation({
-    mutationFn: (bookingId: string) =>
-      wrapped(http.post<{ data: CancelBookingResult }>(`/bookings/${bookingId}/cancel`, {})),
+    mutationFn: async (bookingId: string) => {
+      const quote = await wrapped(http.post<{ data: CancellationQuote }>(`/bookings/${bookingId}/cancellation-quote`, {}));
+      if (!quote.cancellable) {
+        return {
+          ...(await wrapped(http.get<{ data: BookingSummary }>(`/bookings/${bookingId}`))),
+          cancellable_here: false,
+          message: quote.reason ?? 'This booking cannot be cancelled here.',
+        } as CancelBookingResult;
+      }
+
+      return wrapped(
+        http.post<{ data: CancelBookingResult }>(`/bookings/${bookingId}/cancel`, {
+          quote_hash: quote.quote_hash,
+        }),
+      );
+    },
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ['bookings'] });
     },
@@ -1200,8 +1290,9 @@ export type AuthUser = {
  * keyed by are restored.
  */
 async function afterSignIn(client: ReturnType<typeof useQueryClient>) {
+  bumpEntitlementScope();
   const refreshEntitlement = async () => {
-    await client.cancelQueries({ queryKey: keys.entitlement() });
+    await client.cancelQueries({ queryKey: ['entitlement'] });
     try {
       await client.fetchQuery({ ...entitlementQuery(), staleTime: 0 });
     } catch (cause) {
@@ -1327,6 +1418,7 @@ export function useLogout() {
     /* Clearing local storage can still fail part-way, after the token in
        memory is gone, so the cache goes either way. */
     onSettled: () => {
+      bumpEntitlementScope();
       client.clear();
     },
     onError: reportFailure('sign out'),

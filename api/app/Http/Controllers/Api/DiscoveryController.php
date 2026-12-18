@@ -438,18 +438,30 @@ class DiscoveryController extends ApiController
                 $result['relaxed'] ?? [],
                 $result['results'],
                 $catalogueEmpty,
+                $input,
             ),
         ]);
     }
 
     /** Say plainly when we had to loosen the request — or when the catalogue is empty. */
-    private function notice(array $relaxed, array $results, bool $catalogueEmpty): ?string
+    private function notice(array $relaxed, array $results, bool $catalogueEmpty, array $input = []): ?string
     {
         if ($results === [] && $catalogueEmpty) {
             return 'This city does not have experiences loaded yet. Try another covered city, or check back once the catalogue is filled.';
         }
 
         if ($results === []) {
+            $namedQuery = isset($input['query']) && is_string($input['query']) && trim($input['query']) !== '';
+            $relaxable = isset($input['window_minutes'])
+                || isset($input['max_price_minor'])
+                || isset($input['radius_metres'])
+                || ($input['free_only'] ?? false) === true;
+
+            /* A name that matches nothing is an empty result, not a budget problem. */
+            if ($namedQuery && ! $relaxable) {
+                return null;
+            }
+
             return 'Nothing here fits all of that. Loosening the time, the budget or the distance would open it up.';
         }
 

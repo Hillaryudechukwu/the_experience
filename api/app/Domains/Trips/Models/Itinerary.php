@@ -26,6 +26,8 @@ class Itinerary extends Model
             'diagnostics' => 'array',
             'is_current' => 'boolean',
             'objective_value' => 'float',
+            'edit_revision' => 'integer',
+            'repeat_acknowledgements' => 'array',
         ];
     }
 
