@@ -160,6 +160,7 @@ class ExperienceSeeder extends Seeder
             'new-york' => require database_path('seeders/data/new-york.php'),
             'tokyo' => require database_path('seeders/data/tokyo.php'),
             'lisbon' => require database_path('seeders/data/lisbon.php'),
+            'bangkok' => require database_path('seeders/data/bangkok.php'),
         ];
     }
 }
