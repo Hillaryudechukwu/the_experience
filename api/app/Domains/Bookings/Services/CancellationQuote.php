@@ -76,35 +76,42 @@ final readonly class CancellationQuote
             ];
         }
 
-        if ($quoteHash !== null && $quoteHash !== '') {
-            if (! is_array($stored) || ($stored['quote_hash'] ?? null) !== $quoteHash) {
-                return [
-                    'ok' => false,
-                    'code' => 'quote_changed',
-                    'message' => 'The cancellation terms changed. Review the new quote before confirming.',
-                    'terms' => $terms,
-                ];
-            }
+        if ($quoteHash === null || $quoteHash === '') {
+            return [
+                'ok' => false,
+                'code' => 'quote_required',
+                'message' => 'Request a cancellation quote and confirm those terms before cancelling.',
+                'terms' => $terms,
+            ];
+        }
 
-            $expires = isset($stored['expires_at']) ? CarbonImmutable::parse($stored['expires_at']) : null;
-            if ($expires !== null && $now->greaterThan($expires)) {
-                return [
-                    'ok' => false,
-                    'code' => 'quote_expired',
-                    'message' => 'That cancellation quote has expired. Request a new one.',
-                    'terms' => $terms,
-                ];
-            }
+        if (! is_array($stored) || ($stored['quote_hash'] ?? null) !== $quoteHash) {
+            return [
+                'ok' => false,
+                'code' => 'quote_changed',
+                'message' => 'The cancellation terms changed. Review the new quote before confirming.',
+                'terms' => $terms,
+            ];
+        }
 
-            $freshHash = $this->hash($booking, $terms, $expires ?? $now);
-            if ($freshHash !== $quoteHash && ($stored['fee_minor'] ?? null) !== $terms['fee_minor']) {
-                return [
-                    'ok' => false,
-                    'code' => 'quote_changed',
-                    'message' => 'The cancellation fee changed. Review the new quote before confirming.',
-                    'terms' => $terms,
-                ];
-            }
+        $expires = isset($stored['expires_at']) ? CarbonImmutable::parse($stored['expires_at']) : null;
+        if ($expires !== null && $now->greaterThan($expires)) {
+            return [
+                'ok' => false,
+                'code' => 'quote_expired',
+                'message' => 'That cancellation quote has expired. Request a new one.',
+                'terms' => $terms,
+            ];
+        }
+
+        $freshHash = $this->hash($booking, $terms, $expires ?? $now);
+        if ($freshHash !== $quoteHash) {
+            return [
+                'ok' => false,
+                'code' => 'quote_changed',
+                'message' => 'The cancellation terms changed. Review the new quote before confirming.',
+                'terms' => $terms,
+            ];
         }
 
         return ['ok' => true, 'code' => null, 'message' => null, 'terms' => $terms];

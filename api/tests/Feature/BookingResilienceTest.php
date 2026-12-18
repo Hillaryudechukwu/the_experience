@@ -99,7 +99,13 @@ class BookingResilienceTest extends TestCase
 
         $this->useProvider(cancelBooking: fn () => throw new RuntimeException('connection reset'));
 
-        $response = $this->postJson("/api/bookings/{$booking->id}/cancel", [], [
+        $quote = $this->postJson("/api/bookings/{$booking->id}/cancellation-quote", [], [
+            'X-Guest-Token' => $this->guestToken,
+        ])->assertOk()->json('data');
+
+        $response = $this->postJson("/api/bookings/{$booking->id}/cancel", [
+            'quote_hash' => $quote['quote_hash'],
+        ], [
             'X-Guest-Token' => $this->guestToken,
         ]);
 

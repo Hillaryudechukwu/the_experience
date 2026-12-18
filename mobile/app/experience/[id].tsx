@@ -22,6 +22,7 @@ import {
   type RepeatVisitConflict,
 } from '../../src/api/hooks';
 import { http } from '../../src/api/client';
+import { acknowledgementsFromError } from '../../src/lib/scheduleAcknowledgements';
 import type { AvailabilitySlot, Freshness, Offer, Trip } from '../../src/api/types';
 import { AddToPlanSheet, type AddToPlanChoice } from '../../src/components/AddToPlanSheet';
 import { ScoreBadge, ScoreExplanation } from '../../src/components/ExperienceScore';
@@ -84,6 +85,7 @@ export default function ExperienceScreen() {
   const [planning, setPlanning] = useState(false);
   const [repeat, setRepeat] = useState<RepeatVisitConflict | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
+  const [pendingAcknowledgements, setPendingAcknowledgements] = useState<string[]>([]);
   /* One id per distinct request, so a retried tap is the same operation and a
      changed choice (a repeat answer, a new time) is a new one. */
   const operation = useRef<{ signature: string; id: string } | null>(null);
@@ -149,6 +151,7 @@ export default function ExperienceScreen() {
     setPlanning(false);
     setRepeat(null);
     setPlanError(null);
+    setPendingAcknowledgements([]);
   };
 
   /* Adaptive CTA (Figma: 20) — what this place actually needs next. It opens
@@ -164,6 +167,7 @@ export default function ExperienceScreen() {
 
     setRepeat(null);
     setPlanError(null);
+    setPendingAcknowledgements([]);
     setPlanning(true);
   };
 
@@ -190,6 +194,7 @@ export default function ExperienceScreen() {
         date: choice.date,
         starts_at: choice.starts_at,
         ...(choice.acknowledge ? { acknowledge_unconfirmed_hours: true } : {}),
+        ...(choice.acknowledgements.length > 0 ? { acknowledgements: choice.acknowledgements } : {}),
         ...(choice.repeat
           ? { repeat_mode: choice.repeat.mode, move_item_id: choice.repeat.moveItemId ?? null }
           : {}),
@@ -230,6 +235,10 @@ export default function ExperienceScreen() {
         }
       }
 
+      const pending = acknowledgementsFromError(cause);
+      if (pending) {
+        setPendingAcknowledgements(pending);
+      }
       setPlanError(cause instanceof Error ? cause.message : 'Could not add this. Try again in a moment.');
     }
   };
@@ -677,6 +686,7 @@ export default function ExperienceScreen() {
         busy={adding}
         repeat={repeat}
         error={planError}
+        pendingAcknowledgements={pendingAcknowledgements}
         onConfirm={(choice) => void confirmAddToDay(choice)}
         onCancelRepeat={closePlanning}
         onGoToTrip={() => {

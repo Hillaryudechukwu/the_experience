@@ -21,6 +21,7 @@ import {
 } from '../../src/api/hooks';
 import type { ItineraryItem } from '../../src/api/types';
 import { stayDates, weekdayOf } from '../../src/components/AddToPlanSheet';
+import { acknowledgementsFromError } from '../../src/lib/scheduleAcknowledgements';
 import { Icon } from '../../src/components/Icon';
 import { Sheet } from '../../src/components/Sheet';
 import { StatusPill } from '../../src/components/StatusPill';
@@ -94,6 +95,7 @@ export default function TripScreen() {
   const [stop, setStop] = useState<StopTarget | null>(null);
   const [stopView, setStopView] = useState<StopView>('menu');
   const [stopError, setStopError] = useState<string | null>(null);
+  const [pendingAcknowledgements, setPendingAcknowledgements] = useState<string[]>([]);
   const [undo, setUndo] = useState<{ token: string; title: string; expiresAt: number } | null>(null);
 
   /* The undo offer lapses with the server's token. */
@@ -180,15 +182,17 @@ export default function TripScreen() {
     setStop(null);
     setStopView('menu');
     setStopError(null);
+    setPendingAcknowledgements([]);
   };
 
   const openStop = (target: StopTarget, view: StopView = 'menu') => {
     setStopError(null);
+    setPendingAcknowledgements([]);
     setStopView(view);
     setStop(target);
   };
 
-  const saveStop = async (change: { date: string; starts_at: string; acknowledge: boolean }) => {
+  const saveStop = async (change: { date: string; starts_at: string; acknowledge: boolean; acknowledgements: string[] }) => {
     if (!stop) return;
     setStopError(null);
 
@@ -199,11 +203,16 @@ export default function TripScreen() {
         date: change.date,
         starts_at: change.starts_at,
         ...(change.acknowledge ? { acknowledge_unconfirmed_hours: true } : {}),
+        ...(change.acknowledgements.length > 0 ? { acknowledgements: change.acknowledgements } : {}),
         expected_revision: itinerary?.edit_revision,
         operation_id: newIdempotencyKey(),
       });
       closeStop();
     } catch (cause) {
+      const pending = acknowledgementsFromError(cause);
+      if (pending) {
+        setPendingAcknowledgements(pending);
+      }
       setStopError(cause instanceof Error ? cause.message : 'Could not change that. Try again.');
     }
   };
@@ -714,6 +723,7 @@ export default function TripScreen() {
         view={stopView}
         onView={(next) => {
           setStopError(null);
+          setPendingAcknowledgements([]);
           setStopView(next);
         }}
         onClose={closeStop}
@@ -722,6 +732,7 @@ export default function TripScreen() {
         dates={planDates}
         busy={updateItem.isPending || removeItem.isPending}
         error={stopError}
+        pendingAcknowledgements={pendingAcknowledgements}
         onSave={(change) => void saveStop(change)}
         onToggleLock={() => void toggleLock()}
         onRemove={() => void removeStop()}

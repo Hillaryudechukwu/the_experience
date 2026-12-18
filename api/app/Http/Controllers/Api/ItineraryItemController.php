@@ -447,6 +447,22 @@ class ItineraryItemController extends ApiController
                 $this->revisions->lockTrip($itinerary->trip);
                 $plan = $this->revisions->lockCurrentPlan($itinerary);
                 $this->revisions->assertExpected($plan, $data['expected_revision'] ?? null);
+                $plan->load(['days.items.experience.place', 'days.items.anchor', 'trip.journey.destination', 'trip.journey.anchors']);
+
+                $this->assertNoAnchorClash($plan, new TimeWindow($starts, $ends));
+                if ($model->experience_id !== null) {
+                    $experience = $model->experience ?? Experience::with('place')->find($model->experience_id);
+                    if ($experience !== null) {
+                        $this->assertVisitWindow(
+                            $plan,
+                            $experience,
+                            $starts,
+                            max(1, (int) $starts->diffInMinutes($ends)),
+                            $this->acknowledgements($data),
+                            $model->id,
+                        );
+                    }
+                }
 
                 $model->update([
                     'starts_at' => $starts->utc(),
@@ -603,9 +619,10 @@ class ItineraryItemController extends ApiController
                         $experience,
                         $starts,
                         max(1, (int) $starts->diffInMinutes($ends)),
-                        /* Hours consent from the original tentative save is retained.
-                           Unknown travel is not silently treated as confirmed. */
-                        ['hours_unconfirmed'],
+                        /* The stop was already on the plan. Revalidate hard
+                           conflicts, and keep the tentative warnings that
+                           applied when it was saved. */
+                        ['hours_unconfirmed', 'travel_unconfirmed', 'travel_unavailable'],
                         null,
                     );
                 }
