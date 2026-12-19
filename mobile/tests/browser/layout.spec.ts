@@ -207,112 +207,77 @@ test('delete account confirms and leaves the screen on web', async ({ seeded: pa
 });
 
 /**
- * The floating Ask control must not sit on top of another action.
- *
- * ScrollView paddingRight does not constrain children on React Native Web, so a
- * reserved inset that only exists as scroll padding still leaves chips and the
- * Map shortcut underneath the button on a 320-wide phone.
+ * Ask is a floating action. Reserving a column for it on every row made Home,
+ * Plan, Bookings and the map sit in a narrow left strip with a dead margin on
+ * the right — the 1.0.3 layout regression. Page gutters stay equal, and the
+ * last cards can still scroll clear of the button.
  */
-test.describe('Ask does not cover another control', () => {
-  for (const path of ['/', '/map', '/trip', '/bookings']) {
+test.describe('tab screens keep equal side gutters', () => {
+  for (const path of ['/', '/trip', '/bookings']) {
     test(path, async ({ seeded: page }) => {
       await settle(page, path);
 
-      const covered = await page.evaluate(() => {
-        const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
-          (el.getAttribute('aria-label') ?? '').includes('Guide'),
-        );
-        if (!ask) return ['Ask is missing'];
-
-        const askBox = ask.getBoundingClientRect();
-        if (askBox.width <= 0 || askBox.height <= 0) return ['Ask is not visible'];
-
-        return [...document.querySelectorAll('button,[role="button"],[role="tab"]')]
-          .filter((el) => el !== ask && !ask.contains(el) && !el.contains(ask))
-          .filter((el) => {
+      const imbalance = await page.evaluate(() => {
+        const width = window.innerWidth;
+        const samples = [...document.querySelectorAll('div')]
+          .map((el) => {
+            const style = getComputedStyle(el);
+            const left = parseFloat(style.paddingLeft) || 0;
+            const right = parseFloat(style.paddingRight) || 0;
             const box = el.getBoundingClientRect();
-            if (box.width <= 0 || box.height <= 0) return false;
-            return !(
-              askBox.right <= box.left ||
-              askBox.left >= box.right ||
-              askBox.bottom <= box.top ||
-              askBox.top >= box.bottom
-            );
+            return { left, right, width: box.width, text: (el as HTMLElement).innerText?.trim().slice(0, 40) ?? '' };
           })
-          .map((el) => el.getAttribute('aria-label') || (el as HTMLElement).innerText?.trim().slice(0, 40) || '(unlabelled)');
+          .filter((row) => row.left >= 16 && row.width > width * 0.7 && row.text.length > 0);
+
+        if (samples.length === 0) return ['no padded page rows'];
+
+        return samples
+          .filter((row) => Math.abs(row.left - row.right) > 1)
+          .map((row) => `${row.text}: left ${row.left} right ${row.right}`);
       });
 
-      expect(covered, `Ask covers a control on ${path}`).toEqual([]);
+      expect(imbalance, `uneven gutters on ${path}`).toEqual([]);
     });
   }
 
-  test('Ask does not clip the Home top-picks heading', async ({ seeded: page }) => {
-    await settle(page, '/');
-    await page.getByText(/Top picks for your|For when you arrive|Best use of|Closest to your mood/).first().waitFor({ timeout: 15_000 });
+  test('the map canvas uses the full screen width', async ({ seeded: page }) => {
+    await settle(page, '/map');
 
-    const clipped = await page.evaluate(() => {
-      const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
-        (el.getAttribute('aria-label') ?? '').includes('Guide'),
-      );
-      if (!ask) return ['Ask is missing'];
-      const askBox = ask.getBoundingClientRect();
-      const heading = [...document.querySelectorAll('div,span')].find(
-        (el) => el.childElementCount === 0 && /Top picks for your|For when you arrive|Best use of|Closest to your mood/.test(el.textContent ?? ''),
-      );
-      if (!heading) return ['Top picks heading is missing'];
-      const box = heading.getBoundingClientRect();
-      const overlaps = !(
-        askBox.right <= box.left ||
-        askBox.left >= box.right ||
-        askBox.bottom <= box.top ||
-        askBox.top >= box.bottom
-      );
-      return overlaps ? [heading.textContent ?? 'heading'] : [];
+    const gap = await page.evaluate(() => {
+      const map = document.querySelector('iframe, canvas, [aria-label*="Map"], [aria-label*="map"]');
+      const box = (map ?? document.body).getBoundingClientRect();
+      return Math.round(window.innerWidth - box.right);
     });
 
-    expect(clipped, 'Ask covers the Home top-picks heading').toEqual([]);
+    expect(gap, 'map leaves a dead strip on the trailing edge').toBeLessThan(8);
   });
 });
 
-/**
- * Phone projects never open the 768-wide column. At that width the first Home
- * card sat under Ask, so a tap on the trailing edge opened the guide instead
- * of the place.
- */
-test('Ask does not cover a Home card at tablet and desktop widths', async ({ seeded: page }) => {
-  for (const viewport of [
-    { width: 768, height: 1024 },
-    { width: 1440, height: 900 },
-  ]) {
-    await page.setViewportSize(viewport);
-    await settle(page, '/');
+test('Ask does not cover a tab', async ({ seeded: page }) => {
+  await settle(page, '/');
 
-    const covered = await page.evaluate(() => {
-      const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
-        (el.getAttribute('aria-label') ?? '').includes('Guide'),
-      );
-      if (!ask) return ['Ask is missing'];
+  const covered = await page.evaluate(() => {
+    const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
+      (el.getAttribute('aria-label') ?? '').includes('Guide'),
+    );
+    if (!ask) return ['Ask is missing'];
+    const askBox = ask.getBoundingClientRect();
 
-      const askBox = ask.getBoundingClientRect();
-      if (askBox.width <= 0 || askBox.height <= 0) return ['Ask is not visible'];
+    return [...document.querySelectorAll('[role="tab"]')]
+      .filter((el) => {
+        const box = el.getBoundingClientRect();
+        if (box.width <= 0 || box.height <= 0) return false;
+        return !(
+          askBox.right <= box.left ||
+          askBox.left >= box.right ||
+          askBox.bottom <= box.top ||
+          askBox.top >= box.bottom
+        );
+      })
+      .map((el) => el.getAttribute('aria-label') || (el as HTMLElement).innerText?.trim() || '(unlabelled)');
+  });
 
-      return [...document.querySelectorAll('button,[role="button"],[role="tab"]')]
-        .filter((el) => el !== ask && !ask.contains(el) && !el.contains(ask))
-        .filter((el) => {
-          const box = el.getBoundingClientRect();
-          if (box.width <= 0 || box.height <= 0) return false;
-          return !(
-            askBox.right <= box.left ||
-            askBox.left >= box.right ||
-            askBox.bottom <= box.top ||
-            askBox.top >= box.bottom
-          );
-        })
-        .map((el) => el.getAttribute('aria-label') || (el as HTMLElement).innerText?.trim().slice(0, 40) || '(unlabelled)');
-    });
-
-    expect(covered, `Ask covers a control on Home at ${viewport.width}x${viewport.height}`).toEqual([]);
-  }
+  expect(covered, 'Ask covers a tab').toEqual([]);
 });
 
 test.describe('back works on a directly opened screen', () => {

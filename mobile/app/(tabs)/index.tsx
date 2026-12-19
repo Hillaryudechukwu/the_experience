@@ -20,7 +20,6 @@ import {
   Card,
   Chip,
   EmptyState,
-  ASK_CLEARANCE,
   Gutter,
   Loading,
   Note,
@@ -396,7 +395,7 @@ export default function Discover() {
       ) : null}
 
       {/* ── Quick time ─────────────────────────────────────────────────── */}
-      <Gutter style={{ paddingRight: space.lg + 96 }}>
+      <Gutter>
         {/* Two questions now: how long today, and when the trip is. Wrapped,
             so Explore my city is a whole chip rather than one cut off by the edge. */}
         <SectionHeader title="What are you working with?" />
@@ -474,7 +473,7 @@ export default function Discover() {
           feature cards the traveller can flick through. The heading names the
           part of the day rather than the algorithm, because that is the
           question being answered. */}
-      <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+      <Gutter>
         <SectionHeader
           stacked
           title={
@@ -507,7 +506,7 @@ export default function Discover() {
         />
       </Gutter>
 
-      <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+      <Gutter>
         {discoveryLoading || preparingCity ? (
           <Card level="card">
             <View style={{ padding: space.md, gap: space.sm }}>
@@ -554,7 +553,7 @@ export default function Discover() {
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ paddingHorizontal: space.lg, paddingRight: ASK_CLEARANCE, gap: space.sm, paddingVertical: 2 }}
+          contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.sm, paddingVertical: 2 }}
         >
           {rest.slice(0, 6).map((card) => (
             <ExperienceCardView
@@ -571,10 +570,10 @@ export default function Discover() {
       {/* ── Today's plan ───────────────────────────────────────────────── */}
       {todaysItems.length > 0 ? (
         <>
-          <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+          <Gutter>
             <SectionHeader title="Today's plan" action="Open trip" onAction={() => router.push('/(tabs)/trip')} />
           </Gutter>
-          <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+          <Gutter>
             <Card>
               <View style={{ padding: space.md, gap: space.md }}>
                 {todaysItems.slice(0, 5).map((item) => (
@@ -612,10 +611,10 @@ export default function Discover() {
       ) : null}
 
       {/* ── Mood ───────────────────────────────────────────────────────── */}
-      <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+      <Gutter>
         <SectionHeader title="Or go by mood" />
       </Gutter>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, paddingRight: ASK_CLEARANCE, gap: space.xs }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.xs }}>
         {MOODS.map((option) => (
           <MoodTile
             key={option.key}
@@ -659,7 +658,7 @@ export default function Discover() {
           re-sort the carousel at the top, but that is a screen away from the
           tiles: tapping one looked like it did nothing. */}
       {mood ? (
-        <Gutter style={{ marginTop: space.md, gap: space.sm, paddingRight: ASK_CLEARANCE }}>
+        <Gutter style={{ marginTop: space.md, gap: space.sm }}>
           <SectionHeader
             title={moodLabel ? `Feeling ${moodLabel.toLowerCase()}` : 'For your mood'}
             caption="Closest to your mood right now"
@@ -683,7 +682,7 @@ export default function Discover() {
           ))}
         </Gutter>
       ) : null}
-      <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+      <Gutter>
         <T variant="caption" color={colors.text.tertiary} style={{ marginTop: space.xs }}>
           {MOOD_CREDIT}
         </T>
@@ -692,10 +691,10 @@ export default function Discover() {
       {/* ── Hidden gems rail ───────────────────────────────────────────── */}
       {gemCards.length > 0 ? (
         <>
-          <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+          <Gutter>
             <SectionHeader title="Hidden gems" caption="Less obvious than the headline attractions" />
           </Gutter>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, paddingRight: ASK_CLEARANCE, gap: space.sm }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.sm }}>
             {gemCards.map((card) => (
               <ExperienceCardView key={card.id} card={card} variant="rail" surface="hidden_gems" />
             ))}
@@ -706,10 +705,10 @@ export default function Discover() {
       {/* ── Free near you ──────────────────────────────────────────────── */}
       {freeCards.length > 0 ? (
         <>
-          <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+          <Gutter>
             <SectionHeader title={stayAhead ? 'Free in the city' : 'Free near you'} />
           </Gutter>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, paddingRight: ASK_CLEARANCE, gap: space.sm }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.sm }}>
             {freeCards.map((card) => (
               <ExperienceCardView key={card.id} card={card} variant="rail" surface="free_nearby" />
             ))}
@@ -720,13 +719,13 @@ export default function Discover() {
       {/* ── Don't leave without ────────────────────────────────────────── */}
       {destination && destination.dont_leave_without.length > 0 ? (
         <>
-          <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+          <Gutter>
             <SectionHeader
               title={`Don't leave ${destination.name} without`}
               caption="Things that make this city itself, not just its attractions"
             />
           </Gutter>
-          <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+          <Gutter>
             <Card tone="warm">
               <View style={{ padding: space.md, gap: space.md }}>
                 {destination.dont_leave_without.slice(0, 5).map((item, index) => (
@@ -763,10 +762,10 @@ export default function Discover() {
       {/* ── Saved ──────────────────────────────────────────────────────── */}
       {(saved?.length ?? 0) > 0 ? (
         <>
-          <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+          <Gutter>
             <SectionHeader title="Saved for later" />
           </Gutter>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, paddingRight: ASK_CLEARANCE, gap: space.sm }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.sm }}>
             {saved!.map((card) => (
               <ExperienceCardView key={card.id} card={card} variant="rail" surface="saved" />
             ))}
@@ -777,10 +776,10 @@ export default function Discover() {
       {/* ── Neighbourhoods ─────────────────────────────────────────────── */}
       {destination && destination.neighbourhoods.length > 0 ? (
         <>
-          <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+          <Gutter>
             <SectionHeader title="Neighbourhoods" caption="Places worth an afternoon in their own right" />
           </Gutter>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, paddingRight: ASK_CLEARANCE, gap: space.sm }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.sm }}>
             {destination.neighbourhoods.map((area) => (
               <Card key={area.id} style={{ width: 240, overflow: 'hidden' }} tone="elevated">
                 <Photo
@@ -809,7 +808,7 @@ export default function Discover() {
 
       {/* ── City essentials ────────────────────────────────────────────── */}
       {destination ? (
-        <Gutter style={{ marginTop: space.xxl, paddingRight: ASK_CLEARANCE }}>
+        <Gutter style={{ marginTop: space.xxl }}>
           <Button label="City essentials" tone="secondary" onPress={() => router.push('/essentials')} />
         </Gutter>
       ) : null}

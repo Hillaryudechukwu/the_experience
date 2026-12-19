@@ -19,9 +19,6 @@ import { elevation, radius, space, typeScale, type ColorTokens, type TypeVariant
 
 /* ── Layout ────────────────────────────────────────────────────────────── */
 
-/** Width Ask occupies at the trailing edge of a tab screen, including its inset. */
-export const ASK_CLEARANCE = 104;
-
 export function Screen({
   children,
   scroll = true,
@@ -50,12 +47,6 @@ export function Screen({
      Otherwise a screen left mid-scroll hides the button on the tab you switch
      to, where nothing is scrolling to bring it back. */
   React.useEffect(() => () => setGuideHidden(false), [setGuideHidden]);
-
-  /* Ask is about 80px wide and sits `space.lg` from the right edge. A
-     non-scrolling map has no spare column, so the canvas itself stops short
-     of the button. Scrolling screens keep their full width and reserve the
-     overlap on the rows that can sit beside Ask. */
-  const askClearance = inTabs && !scroll ? ASK_CLEARANCE : 0;
 
   const inner = scroll ? (
     <ScrollView
@@ -87,7 +78,7 @@ export function Screen({
       {children}
     </ScrollView>
   ) : (
-    <View style={[{ flex: 1, paddingRight: askClearance }, contentStyle]}>{children}</View>
+    <View style={[{ flex: 1 }, contentStyle]}>{children}</View>
   );
 
   return (
