@@ -12,12 +12,15 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useSegments } from 'expo-router';
+import { useFocusEffect, useSegments } from 'expo-router';
 
 import { useChrome } from '../store/chrome';
 import { elevation, radius, space, typeScale, type ColorTokens, type TypeVariant, useTheme } from '../theme';
 
 /* ── Layout ────────────────────────────────────────────────────────────── */
+
+/** How far a tab screen scrolls before Ask comes out. */
+const GUIDE_REST_OFFSET = 96;
 
 export function Screen({
   children,
@@ -43,10 +46,27 @@ export function Screen({
   const setGuideHidden = useChrome((state) => state.setGuideHidden);
   const lastOffset = React.useRef(0);
 
-  /* Whatever this screen did to the guide button, undo it on the way out.
-     Otherwise a screen left mid-scroll hides the button on the tab you switch
-     to, where nothing is scrolling to bring it back. */
-  React.useEffect(() => () => setGuideHidden(false), [setGuideHidden]);
+  /* On a scrolling tab screen Ask stays hidden at the top of the page, where
+     it would sit on the first rows (the Home chips), and appears once the
+     traveller scrolls. Only when the page can scroll that far: a short page
+     (an empty Bookings) and the map have no scroll to bring it out, so they
+     keep it. */
+  const heights = React.useRef({ content: 0, view: 0 });
+  const [scrollsPastRest, setScrollsPastRest] = React.useState(false);
+  const measure = React.useCallback(() => {
+    setScrollsPastRest(heights.current.content - heights.current.view > GUIDE_REST_OFFSET);
+  }, []);
+  const hideAtRest = inTabs && scroll && scrollsPastRest;
+
+  /* Focus rather than mount: tab screens stay mounted when you switch tabs.
+     Whatever this screen did to the guide button is undone on the way out, so
+     a screen left mid-scroll cannot hide it on the tab you switch to. */
+  useFocusEffect(
+    React.useCallback(() => {
+      setGuideHidden(hideAtRest && lastOffset.current <= GUIDE_REST_OFFSET);
+      return () => setGuideHidden(false);
+    }, [hideAtRest, setGuideHidden]),
+  );
 
   const inner = scroll ? (
     <ScrollView
@@ -62,9 +82,25 @@ export function Screen({
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
       refreshControl={refreshControl}
+      onLayout={(event) => {
+        heights.current.view = event.nativeEvent.layout.height;
+        measure();
+      }}
+      onContentSizeChange={(_, height) => {
+        heights.current.content = height;
+        measure();
+      }}
       scrollEventThrottle={16}
       onScroll={(event) => {
         const offset = event.nativeEvent.contentOffset.y;
+
+        /* Back at the top: hidden again, whatever the size of the last step. */
+        if (hideAtRest && offset <= GUIDE_REST_OFFSET) {
+          lastOffset.current = offset;
+          setGuideHidden(true);
+          return;
+        }
+
         const delta = offset - lastOffset.current;
 
         /* A threshold, because without one the button flickers on the small
@@ -72,7 +108,7 @@ export function Screen({
         if (Math.abs(delta) < 8) return;
 
         lastOffset.current = offset;
-        setGuideHidden(delta > 0 && offset > 96);
+        setGuideHidden(delta > 0 && offset > GUIDE_REST_OFFSET);
       }}
     >
       {children}

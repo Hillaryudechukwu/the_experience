@@ -146,8 +146,9 @@ export default function TabsLayout() {
  *
  * It gets out of the way while the traveller is reading. A button pinned over
  * the content it sits beside is a button that hides a card every time someone
- * scrolls past one, and the guide is not urgent enough to earn that — it slides
- * out on the way down and comes back the moment the scroll reverses or stops.
+ * scrolls past one, and the guide is not urgent enough to earn that. On a
+ * scrolling tab it stays out at the top of the page, slides out on the way
+ * down, and comes back the moment the scroll reverses.
  */
 function FloatingGuide({ onPress, bottomInset }: { onPress: () => void; bottomInset: number }) {
   const colors = useTheme();

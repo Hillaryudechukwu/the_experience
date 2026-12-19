@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { test, expect, settle } from './fixtures';
 import { ROUTES } from './routes';
 
@@ -262,13 +263,14 @@ test.describe('tab screens keep equal side gutters', () => {
 });
 
 /**
- * Ask must not sit on another control while it is showing.
+ * Ask must not sit on another control.
  *
- * Checked at rest, before any scroll, which is when Ask is always visible.
- * The gutters no longer reserve a column for it, so this is what stops a row
- * from drifting under the button: a tap there would open the guide instead.
+ * The gutters no longer reserve a column for it. On a scrolling tab it stays
+ * hidden at the top of the page, where it would sit on the Home chips, and
+ * comes out once the traveller scrolls; the map has no scroll and keeps it,
+ * so there it must not cover anything.
  */
-async function controlsUnderAsk(page: import('@playwright/test').Page) {
+async function controlsUnderAsk(page: Page) {
   return page.evaluate(() => {
     const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
       (el.getAttribute('aria-label') ?? '').includes('Guide'),
@@ -294,23 +296,64 @@ async function controlsUnderAsk(page: import('@playwright/test').Page) {
   });
 }
 
+/** Whether a tap at the middle of Ask lands on Ask, rather than on what is under it. */
+async function askTakesTaps(page: Page) {
+  return page.evaluate(() => {
+    const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
+      (el.getAttribute('aria-label') ?? '').includes('Guide'),
+    );
+    if (!ask) return false;
+    const box = ask.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return !!hit && ask.contains(hit) && parseFloat(getComputedStyle(ask.parentElement ?? ask).opacity) > 0.5;
+  });
+}
+
 test.describe('Ask does not cover another control', () => {
-  for (const path of ['/', '/map', '/trip', '/bookings']) {
+  test('/map', async ({ seeded: page }) => {
+    await settle(page, '/map');
+    expect(await controlsUnderAsk(page), 'Ask covers a control on /map').toEqual([]);
+  });
+
+  /* Home is always tall enough to scroll, so Ask must be out at its top. */
+  test('/ hides Ask at the top and shows it after a scroll', async ({ seeded: page }) => {
+    await settle(page, '/');
+    await expect.poll(() => askTakesTaps(page), { message: 'Ask is out at the top of Home' }).toBe(false);
+
+    /* Down, then back up a little: the reverse is what brings Ask out. */
+    await page.mouse.move(page.viewportSize()!.width / 2, page.viewportSize()!.height / 2);
+    await page.mouse.wheel(0, 600);
+    await page.waitForTimeout(300);
+    await page.mouse.wheel(0, -200);
+    await expect.poll(() => askTakesTaps(page), { message: 'Ask never comes out on Home' }).toBe(true);
+  });
+
+  /* Plan and Bookings may be too short to scroll, and then Ask stays out —
+     so there it must not cover anything. Either way it has to be reachable. */
+  for (const path of ['/trip', '/bookings']) {
     test(path, async ({ seeded: page }) => {
       await settle(page, path);
-      expect(await controlsUnderAsk(page), `Ask covers a control on ${path}`).toEqual([]);
+      await page.waitForTimeout(400);
+
+      if (await askTakesTaps(page)) {
+        expect(await controlsUnderAsk(page), `Ask covers a control on ${path}`).toEqual([]);
+        return;
+      }
+
+      await page.mouse.move(page.viewportSize()!.width / 2, page.viewportSize()!.height / 2);
+      await page.mouse.wheel(0, 600);
+      await page.waitForTimeout(300);
+      await page.mouse.wheel(0, -200);
+      await expect.poll(() => askTakesTaps(page), { message: `Ask never comes out on ${path}` }).toBe(true);
     });
   }
 
-  /* Phone projects never open the tablet column. Known overlap: at 768 the
-     first Home card's trailing edge sits under Ask. iOS ships iPhone-only
-     (supportsTablet false), so this only reaches the web build. Marked as an
-     expected failure so it goes red, and gets removed, once it is fixed. */
-  test('/ at tablet width', async ({ seeded: page }) => {
-    test.fail(true, 'first Home card sits under Ask at 768 wide');
+  /* Phone projects never open the tablet column, where the first Home card
+     reached under Ask. */
+  test('/ at tablet width keeps Ask out at the top', async ({ seeded: page }) => {
     await page.setViewportSize({ width: 768, height: 1024 });
     await settle(page, '/');
-    expect(await controlsUnderAsk(page), 'Ask covers a control on Home at 768x1024').toEqual([]);
+    await expect.poll(() => askTakesTaps(page), { message: 'Ask is out at the top of Home at 768x1024' }).toBe(false);
   });
 });
 
