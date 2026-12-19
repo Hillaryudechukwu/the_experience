@@ -49,6 +49,8 @@ export const keys = {
   dna: () => ['dna'] as const,
   journey: (id: string) => ['journey', id] as const,
   trip: (id: string) => ['trip', id] as const,
+  planCheck: (tripId: string, itineraryId: string, revision: number) =>
+    ['plan-check', entitlementScope, tripId, itineraryId, revision] as const,
   experience: (id: string) => ['experience', id] as const,
   saved: () => ['saved'] as const,
   passport: () => ['passport'] as const,
@@ -885,7 +887,9 @@ export function useAddTripItem() {
   return useMutation({
     mutationFn: ({ tripId, ...body }: AddTripItemInput) =>
       wrapped(http.post<{ data: PlannedItem }>(`/trips/${tripId}/items`, body)),
-    onSuccess: (_data, body) => {
+    onSettled: (_data, _error, body) => {
+      /* A lost 201 still wrote the stop. Refresh even when the client saw a
+         network failure, otherwise Plan keeps the pre-add cache. */
       void client.invalidateQueries({ queryKey: keys.trip(body.tripId) });
       void client.invalidateQueries({ queryKey: ['schedule-preview', body.tripId] });
     },
@@ -1023,6 +1027,10 @@ export type PlanReview = {
   entries_checked?: number;
   unverified?: { entry_id: string; title: string; reason: string }[];
   revision?: number;
+  itinerary_id?: string;
+  timing_issue_count?: number;
+  repeat_issue_count?: number;
+  affected_visit_count?: number;
 };
 
 /**
@@ -1037,7 +1045,23 @@ export function usePlanReview(tripId: string | null) {
     mutationFn: () => wrapped(http.post<{ data: PlanReview }>(`/trips/${tripId}/review`, {})),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
+      void client.invalidateQueries({ queryKey: ['plan-check'] });
     },
+  });
+}
+
+/** Read-only plan assessment for the Plan screen. Keyed so a stale account cannot land. */
+export function usePlanCheck(
+  tripId: string | null,
+  itineraryId: string | null,
+  revision: number | undefined,
+) {
+  return useQuery({
+    enabled: !!tripId && !!itineraryId,
+    queryKey: keys.planCheck(tripId ?? '', itineraryId ?? '', revision ?? 0),
+    queryFn: () => wrapped(http.get<{ data: PlanReview }>(`/trips/${tripId}/review`)),
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -1049,6 +1073,7 @@ export function useAcknowledgeRepeats(tripId: string | null) {
       wrapped(http.post<{ data: PlanReview }>(`/trips/${tripId}/review/repeats`, { entry_ids: entryIds })),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
+      void client.invalidateQueries({ queryKey: ['plan-check'] });
     },
   });
 }

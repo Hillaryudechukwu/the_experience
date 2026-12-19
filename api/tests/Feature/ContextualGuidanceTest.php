@@ -324,6 +324,7 @@ class ContextualGuidanceTest extends TestCase
             'slug' => 'high-hungry',
             'title' => 'Market Kitchen',
             'mood_affinity' => ['hungry' => 90],
+            'categories' => ['food_experience'],
             'lat' => 51.5074,
             'lng' => -0.1278,
         ]);

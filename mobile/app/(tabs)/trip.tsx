@@ -9,6 +9,7 @@ import {
   useCreateTrip,
   useJourney,
   useAcknowledgeRepeats,
+  usePlanCheck,
   usePlanReview,
   useRemoveTripItem,
   useReplan,
@@ -79,6 +80,11 @@ export default function TripScreen() {
   const building = createTrip.isPending || generate.isPending;
 
   const review = usePlanReview(session.tripId);
+  const planCheck = usePlanCheck(
+    session.tripId,
+    trip?.itinerary?.id ?? null,
+    trip?.itinerary?.edit_revision,
+  );
   const acknowledgeRepeats = useAcknowledgeRepeats(session.tripId);
   const updateItem = useUpdateTripItem();
   const removeItem = useRemoveTripItem();
@@ -428,6 +434,41 @@ export default function TripScreen() {
         />
       </Gutter>
 
+      {itinerary ? (
+        <Gutter style={{ marginTop: space.sm }}>
+          {planCheck.isError ? (
+            <Note tone="warning">
+              We couldn't check this plan. Try again.
+            </Note>
+          ) : planCheck.isLoading && !planCheck.data ? (
+            <Note tone="info">Checking this plan…</Note>
+          ) : planCheck.data ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={planCheck.data.summary}
+              onPress={() => {
+                setPlanReview(planCheck.data);
+                setReviewError(null);
+                setReviewOpen(true);
+              }}
+            >
+              <Note tone={planCheck.data.all_clear ? 'success' : planCheck.data.issues.length > 0 ? 'warning' : 'info'}>
+                {planCheck.data.coverage === 'partial' && planCheck.data.issues.length === 0
+                  ? planCheck.data.summary
+                  : planCheck.data.issues.length > 0
+                    ? planCheck.data.summary
+                    : planCheck.data.all_clear
+                      ? planCheck.data.summary
+                      : 'We couldn\'t check this plan. Try again.'}
+              </Note>
+            </Pressable>
+          ) : null}
+          {planCheck.isError ? (
+            <Button label="Try again" tone="secondary" onPress={() => void planCheck.refetch()} />
+          ) : null}
+        </Gutter>
+      ) : null}
+
       {undo ? (
         <Gutter>
           <View accessibilityLiveRegion="polite">
@@ -478,10 +519,12 @@ export default function TripScreen() {
               sentence and overflowed the right edge when it shared the row. */}
           <View style={{ marginBottom: space.sm, gap: space.xs }}>
             <T variant="h2">{dayLabel(day.date, tz)}</T>
-            <T variant="smallStrong" color={colors.text.secondary}>
-              {day.items.length} {day.items.length === 1 ? 'stop' : 'stops'}
-            </T>
-            {day.summary ? (
+            {dayCountLabel(day) ? (
+              <T variant="smallStrong" color={colors.text.secondary}>
+                {dayCountLabel(day)}
+              </T>
+            ) : null}
+            {day.summary && !hideDuplicateCountSummary(day) ? (
               <T variant="caption" color={colors.text.tertiary}>
                 {day.summary}
               </T>
@@ -502,6 +545,7 @@ export default function TripScreen() {
                   timezone={tz}
                   first={index === 0}
                   last={index === day.items.length - 1}
+                  warnings={issuesForItem(planCheck.data, item.id)}
                   onOpen={() => item.experience && router.push(`/experience/${item.experience.id}`)}
                   onEdit={isEditableStop(item) ? () => openStop({ item, date: day.date }) : undefined}
                 />
@@ -522,6 +566,7 @@ export default function TripScreen() {
                 city,
                 itinerary.days.map((day) => ({
                   label: dayLabel(day.date, tz),
+                  countLabel: dayCountLabel(day),
                   items: day.items.map((item) => ({
                     time: clock(item.starts_at, tz),
                     title: item.title,
@@ -740,6 +785,46 @@ export default function TripScreen() {
   );
 }
 
+function dayCountLabel(day: { items: ItineraryItem[]; count_label?: string | null; experience_count?: number }): string | null {
+  if (day.count_label) return day.count_label;
+  const stops = day.items.length;
+  if (stops === 0) return null;
+  const experiences = day.experience_count ?? day.items.filter((item) => item.kind === 'experience').length;
+  if (experiences === stops) return stops === 1 ? '1 stop' : `${stops} stops`;
+
+  return `${stops} ${stops === 1 ? 'stop' : 'stops'} including ${experiences} ${experiences === 1 ? 'experience' : 'experiences'}`;
+}
+
+function isCountOnlySummary(summary: string): boolean {
+  return /^\d+ experiences? planned(?: around \d+ fixed commitments?| among \d+ stops)?$/.test(summary);
+}
+
+function hideDuplicateCountSummary(day: {
+  items: ItineraryItem[];
+  summary: string | null;
+  experience_count?: number;
+  count_label?: string | null;
+}): boolean {
+  if (!day.summary || !isCountOnlySummary(day.summary)) return false;
+
+  /* The count label is the visible total. A second count sentence is how
+     "5 stops including 3 experiences" sat beside "3 experiences planned". */
+  return Boolean(day.count_label) || (day.experience_count ?? day.items.filter((item) => item.kind === 'experience').length) === day.items.length;
+}
+
+function issuesForItem(review: PlanReview | undefined, itemId: string): string[] {
+  if (!review) return [];
+
+  return review.issues
+    .filter((issue) => {
+      if (issue.entry_id === itemId) return true;
+      const visits = Array.isArray(issue.evidence?.visits) ? (issue.evidence?.visits as { entry_id?: string }[]) : [];
+
+      return visits.some((visit) => visit.entry_id === itemId);
+    })
+    .map((issue) => issue.message);
+}
+
 /** One row of the vertical timeline, with its rail and marker. */
 function TimelineRow({
   item,
@@ -748,6 +833,7 @@ function TimelineRow({
   last,
   onOpen,
   onEdit,
+  warnings = [],
 }: {
   item: ItineraryItem;
   timezone?: string;
@@ -756,6 +842,7 @@ function TimelineRow({
   onOpen: () => void;
   /** Present only for stops the traveller may change. */
   onEdit?: () => void;
+  warnings?: string[];
 }) {
   const colors = useTheme();
 
@@ -812,6 +899,12 @@ function TimelineRow({
         ) : null}
 
         {item.locked ? <StatusPill kind="booked" label="Fixed" /> : null}
+
+        {warnings.map((warning) => (
+          <T key={warning} variant="caption" color={colors.status.closingSoon}>
+            {warning}
+          </T>
+        ))}
 
         {item.reason && item.kind === 'experience' ? (
           <WhyThisFits reasons={toFitReasons([item.reason])} title="Why here" tone="plain" />

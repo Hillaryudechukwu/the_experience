@@ -112,6 +112,7 @@ class DiscoveryController extends ApiController
         $payload['interpreted'] = [
             'understood_as' => $parsed['echo'],
             'filters' => $input,
+            'query' => $request->input('q'),
         ];
 
         return response()->json($payload);
@@ -460,6 +461,11 @@ class DiscoveryController extends ApiController
             /* A name that matches nothing is an empty result, not a budget problem. */
             if ($namedQuery && ! $relaxable) {
                 return null;
+            }
+
+            /* An explicit category miss is not a time, budget or distance problem. */
+            if (! empty($input['categories']) && ! $relaxable) {
+                return 'Nothing matched that filter. Clear it to see everything in this city.';
             }
 
             return 'Nothing here fits all of that. Loosening the time, the budget or the distance would open it up.';

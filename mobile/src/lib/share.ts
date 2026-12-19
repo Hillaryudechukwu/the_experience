@@ -27,6 +27,7 @@ export type SharedPlanItem = {
 
 export type SharedPlanDay = {
   label: string;
+  countLabel?: string | null;
   items: SharedPlanItem[];
 };
 
@@ -39,7 +40,7 @@ export function formatItineraryShare(city: string, days: SharedPlanDay[]): strin
   const lines = [`${city} plan`];
 
   for (const day of days) {
-    lines.push(day.label);
+    lines.push(day.countLabel ? `${day.label} · ${day.countLabel}` : day.label);
     for (const item of day.items) {
       lines.push(`${item.time} ${item.title}`);
       if (item.experienceId) {

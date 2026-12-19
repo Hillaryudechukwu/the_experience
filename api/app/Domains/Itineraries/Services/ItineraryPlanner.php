@@ -758,15 +758,12 @@ class ItineraryPlanner
         $experiences = $plan->experienceCount();
         $anchors = count(array_filter($plan->items, fn ($i) => $i['kind'] === 'anchor'));
 
-        $planned = sprintf('%d experience%s planned', $experiences, $experiences === 1 ? '' : 's');
-
-        return match (true) {
-            $experiences === 0 && $anchors > 0 => 'Built around your fixed commitments',
-            $experiences === 0 && ($plan->diagnostics['pool_size'] ?? 1) === 0 => 'A free day: everything we would suggest is already earlier in your plan',
-            $experiences === 0 => 'A free day: nothing else fits around your commitments',
-            $anchors === 0 => $planned,
-            default => sprintf('%s around %d fixed commitment%s', $planned, $anchors, $anchors === 1 ? '' : 's'),
-        };
+        return app(ItineraryDayPresenter::class)->generatedSummary(
+            $experiences,
+            $anchors,
+            $plan->diagnostics,
+            count($plan->items),
+        );
     }
 
     /**

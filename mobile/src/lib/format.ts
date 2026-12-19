@@ -1,5 +1,34 @@
-export function timeOfDayGreeting(date = new Date()): string {
-  const hour = date.getHours();
+/** Hour 0–23 in an IANA zone, or null when the instant or zone cannot be read. */
+export function destinationHour(instant: Date | string | number, timeZone?: string): number | null {
+  const date = instant instanceof Date ? instant : new Date(instant);
+  if (Number.isNaN(date.getTime())) return null;
+
+  if (!timeZone) return date.getHours();
+
+  try {
+    const hour = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      hour: 'numeric',
+      hourCycle: 'h23',
+    })
+      .formatToParts(date)
+      .find((part) => part.type === 'hour')?.value;
+
+    if (hour === undefined) return null;
+
+    const value = Number(hour);
+    return Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function timeOfDayGreeting(date: Date | string = new Date(), timeZone?: string): string {
+  /* A missing destination zone must not fall back to the device clock. */
+  if (!timeZone) return 'Hello';
+
+  const hour = destinationHour(date, timeZone);
+  if (hour === null) return 'Hello';
   if (hour < 12) return 'Good morning';
   if (hour < 18) return 'Good afternoon';
 

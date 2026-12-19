@@ -48,6 +48,14 @@ class IntentParserTest extends TestCase
         $this->assertArrayNotHasKey('categories', $intent['filters']);
     }
 
+    public function test_a_short_local_script_query_is_kept_as_a_place_name(): void
+    {
+        $intent = app(IntentParser::class)->parse('วัด', CarbonImmutable::parse('2026-12-18 09:00', 'Asia/Bangkok'));
+
+        $this->assertSame('วัด', $intent['filters']['query']);
+        $this->assertArrayNotHasKey('categories', $intent['filters']);
+    }
+
     public function test_a_hungry_mood_is_not_echoed_as_something_hungry(): void
     {
         $intent = app(IntentParser::class)->parse("I'm hungry", CarbonImmutable::parse('2026-12-13 11:20', 'Europe/Lisbon'));

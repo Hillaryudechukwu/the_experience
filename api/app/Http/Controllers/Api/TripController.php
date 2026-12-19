@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domains\Itineraries\Services\ItineraryDayPresenter;
 use App\Domains\Itineraries\Services\ItineraryPlanner;
 use App\Domains\Itineraries\Services\ItineraryReplanner;
 use App\Domains\Itineraries\Services\PlanReviewService;
@@ -11,6 +12,7 @@ use App\Domains\Itineraries\Services\RepeatAcknowledgementMap;
 use App\Domains\Journeys\Models\Journey;
 use App\Domains\Places\Support\ImageUrl;
 use App\Domains\Trips\Models\Itinerary;
+use App\Domains\Trips\Models\ItineraryDay;
 use App\Domains\Trips\Models\Trip;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,6 +24,7 @@ class TripController extends ApiController
         private readonly ItineraryReplanner $replanner,
         private readonly PlanReviewService $planReview,
         private readonly RepeatAcknowledgementMap $repeatAcks,
+        private readonly ItineraryDayPresenter $days,
     ) {}
 
     public function store(Request $request): JsonResponse
@@ -117,6 +120,9 @@ class TripController extends ApiController
                     'summary' => 'There is no saved plan to review yet.',
                     'all_clear' => false,
                     'entries_checked' => 0,
+                    'writes' => 0,
+                    'timing_issue_count' => 0,
+                    'repeat_issue_count' => 0,
                 ],
             ]);
         }
@@ -132,6 +138,9 @@ class TripController extends ApiController
                     'summary' => 'The plan check did not finish. Nothing was marked as clear.',
                     'all_clear' => false,
                     'entries_checked' => 0,
+                    'writes' => 0,
+                    'timing_issue_count' => 0,
+                    'repeat_issue_count' => 0,
                 ],
             ]);
         }
@@ -183,32 +192,39 @@ class TripController extends ApiController
             'generated_at' => $itinerary->generated_at->toIso8601String(),
             'engine_version' => $itinerary->engine_version,
             'objective_value' => $itinerary->objective_value,
-            'days' => $itinerary->days->map(fn ($day) => [
-                'id' => $day->id,
-                'date' => $day->date->toDateString(),
-                'summary' => $day->summary,
-                /* Same population the timeline renders — never a cached summary. */
-                'stop_count' => $day->items->count(),
-                'items' => $day->items->map(fn ($item) => [
-                    'id' => $item->id,
-                    'kind' => $item->kind,
-                    'title' => $item->title,
-                    'starts_at' => $item->starts_at->toIso8601String(),
-                    'ends_at' => $item->ends_at->toIso8601String(),
-                    'travel_minutes_from_previous' => $item->travel_minutes_from_previous,
-                    'travel_mode' => $item->travel_mode,
-                    'locked' => $item->locked,
-                    'score' => $item->score,
-                    'reason' => $item->reason,
-                    'experience' => $item->experience === null ? null : [
-                        'id' => $item->experience->id,
-                        'title' => $item->experience->title,
-                        'image_url' => ImageUrl::forClient($item->experience->image_url),
-                        'lat' => $item->experience->place?->lat,
-                        'lng' => $item->experience->place?->lng,
-                    ],
-                ])->all(),
-            ])->all(),
+            'days' => $itinerary->days->map(function (ItineraryDay $day) {
+                $presented = $this->days->present($day);
+
+                return [
+                    'id' => $day->id,
+                    'date' => $day->date->toDateString(),
+                    'summary' => $presented['summary'],
+                    /* Same population the timeline renders — never a cached summary. */
+                    'stop_count' => $presented['stop_count'],
+                    'experience_count' => $presented['experience_count'],
+                    'anchor_count' => $presented['anchor_count'],
+                    'count_label' => $presented['count_label'],
+                    'items' => $day->items->map(fn ($item) => [
+                        'id' => $item->id,
+                        'kind' => $item->kind,
+                        'title' => $item->title,
+                        'starts_at' => $item->starts_at->toIso8601String(),
+                        'ends_at' => $item->ends_at->toIso8601String(),
+                        'travel_minutes_from_previous' => $item->travel_minutes_from_previous,
+                        'travel_mode' => $item->travel_mode,
+                        'locked' => $item->locked,
+                        'score' => $item->score,
+                        'reason' => $item->reason,
+                        'experience' => $item->experience === null ? null : [
+                            'id' => $item->experience->id,
+                            'title' => $item->experience->title,
+                            'image_url' => ImageUrl::forClient($item->experience->image_url),
+                            'lat' => $item->experience->place?->lat,
+                            'lng' => $item->experience->place?->lng,
+                        ],
+                    ])->all(),
+                ];
+            })->all(),
         ];
     }
 }

@@ -104,7 +104,9 @@ export default function Search() {
   const search = useSearch(submitted, submitted.length > 2);
   const results = search.data?.data ?? [];
   const interpreted = search.data?.interpreted;
+  const responseQuery = (interpreted?.query ?? submitted).trim();
   const city = useSession((state) => state.destinationName);
+  const structured = (interpreted?.understood_as ?? []).filter((token) => token.trim() !== '');
   const searched = submitted.length > 2 && !search.isLoading && !search.isError && !!search.data;
   const advice = emptyAdvice(interpreted, submitted);
 
@@ -225,9 +227,9 @@ export default function Search() {
               </T>
             </Row>
 
-            {interpreted.understood_as.length > 0 ? (
+            {structured.length > 0 ? (
               <Row gap={6} wrap>
-                {interpreted.understood_as.map((token) => (
+                {structured.map((token) => (
                   <View
                     key={token}
                     style={{
@@ -245,7 +247,9 @@ export default function Search() {
               </Row>
             ) : (
               <T variant="small" color={colors.action.onSoft}>
-                Searching everything in this city.
+                {city
+                  ? `Searching ${city} for ‘${responseQuery}’`
+                  : `Searching for ‘${responseQuery}’`}
               </T>
             )}
 

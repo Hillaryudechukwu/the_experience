@@ -60,15 +60,9 @@ class RecommendationService
             }
         }
 
-        /* Category preferences are softer than price or time: if they are what
-           made the answer empty, drop them and say so rather than returning
-           nothing at all. */
-        if ($candidates === [] && ! empty($input['categories'])) {
-            $candidates = $this->candidates->build($context, array_diff_key($input, array_flip(['categories', 'radius_metres'])));
-            if ($candidates !== []) {
-                $relaxed[] = 'categories';
-            }
-        }
+        /* An explicit category is a hard filter. Kids, Hidden gems and search
+           intent must not silently become the unfiltered city when nothing
+           matches. Empty is the honest answer. */
 
         /* Ask suppliers about today's inventory for a shortlist only — a live
            call per candidate would be both slow and rude to the provider. */

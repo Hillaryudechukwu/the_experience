@@ -128,6 +128,18 @@ class SearchRelevanceTest extends TestCase
         $this->assertSame([], $titles);
     }
 
+    public function test_a_short_local_script_query_does_not_return_the_unfiltered_city(): void
+    {
+        $response = $this->postJson('/api/discovery/search', [
+            'destination' => 'bangkok',
+            'q' => 'วัด',
+        ], ['X-Guest-Token' => $this->token])->assertOk();
+
+        $this->assertSame('วัด', $response->json('interpreted.query'));
+        $this->assertSame([], $response->json('data'));
+        $this->assertNull($response->json('notice'));
+    }
+
     public function test_a_descriptive_query_is_left_to_the_score(): void
     {
         $scores = array_column(

@@ -199,7 +199,9 @@ class IntentParser
         $stripped = preg_replace('/\b(what|whats|where|when|can|i|me|my|the|a|an|is|are|to|do|for|near|with|something|things|good|best|show|find|any|tonight|this evening|later)\b/', ' ', $text);
         $stripped = trim(preg_replace('/\s+/', ' ', (string) $stripped));
 
-        return mb_strlen($stripped) >= 4 && $this->wordCount($stripped) <= 4 ? $stripped : null;
+        $minimum = preg_match('/[^\p{Latin}\p{N}\p{P}\p{Z}\s]/u', $stripped) === 1 ? 1 : 4;
+
+        return mb_strlen($stripped) >= $minimum && $this->wordCount($stripped) <= 4 ? $stripped : null;
     }
 
     /** `str_word_count` ignores non-Latin scripts, so Thai queries were treated as unstructured browsing. */

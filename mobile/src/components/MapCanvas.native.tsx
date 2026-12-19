@@ -13,16 +13,18 @@ export function MapCanvas({
   html,
   onSelect,
   background,
+  minHeight = 96,
 }: {
   html: string;
   onSelect: (id: string) => void;
   background: string;
+  minHeight?: number;
 }) {
   return (
     <WebView
       originWhitelist={['*']}
       source={{ html }}
-      style={{ flex: 1, marginTop: space.md, backgroundColor: background }}
+      style={{ flex: 1, minHeight, marginTop: space.sm, backgroundColor: background }}
       onMessage={(event) => {
         const id = event.nativeEvent.data;
         if (id) onSelect(id);

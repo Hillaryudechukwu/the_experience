@@ -89,11 +89,15 @@ class CandidateBuilder
             });
         }
 
-        /* Geo filter runs against the joined canonical place. */
+        /* Geo filter runs against the canonical place. Venues with no
+           coordinates stay in the city result so the map list can still
+           open them; an inner join previously dropped those rows. */
         if ($context->location !== null) {
-            $query->join('places', 'places.id', '=', 'experiences.place_id')
-                ->select('experiences.*');
-            $this->geo->withinRadius($query, 'places', $context->location, $radius);
+            $query->where(function ($outer) use ($context, $radius) {
+                $outer->whereHas('place', function ($place) use ($context, $radius) {
+                    $this->geo->withinRadius($place, 'places', $context->location, $radius);
+                })->orWhereDoesntHave('place');
+            });
         }
 
         /* Hard filters (spec s6, config-driven). */

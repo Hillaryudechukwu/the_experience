@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, ScrollView, TextInput, View } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -67,6 +68,7 @@ export default function ExperienceScreen() {
   const insets = useSafeAreaInsets();
 
   const session = useSession();
+  const queryClient = useQueryClient();
   const { data: journey, isLoading: journeyIsLoading, refetch: refetchJourney } = useJourney(session.journeyId);
   const createTrip = useCreateTrip();
   const addToDay = useAddTripItem();
@@ -230,6 +232,7 @@ export default function ExperienceScreen() {
         if (recovered) {
           operation.current = null;
           closePlanning();
+          await queryClient.invalidateQueries({ queryKey: ['trip', currentTripId] });
           router.push('/(tabs)/trip');
           return;
         }
