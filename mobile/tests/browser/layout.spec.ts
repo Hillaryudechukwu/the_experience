@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { test, expect, settle } from './fixtures';
 import { ROUTES } from './routes';
 
@@ -207,112 +208,153 @@ test('delete account confirms and leaves the screen on web', async ({ seeded: pa
 });
 
 /**
- * The floating Ask control must not sit on top of another action.
- *
- * ScrollView paddingRight does not constrain children on React Native Web, so a
- * reserved inset that only exists as scroll padding still leaves chips and the
- * Map shortcut underneath the button on a 320-wide phone.
+ * Ask is a floating action. Reserving a column for it on every row made Home,
+ * Plan, Bookings and the map sit in a narrow left strip with a dead margin on
+ * the right — the 1.0.3 layout regression. Page gutters stay equal, and the
+ * last cards can still scroll clear of the button.
  */
-test.describe('Ask does not cover another control', () => {
-  for (const path of ['/', '/map', '/trip', '/bookings']) {
+test.describe('tab screens keep equal side gutters', () => {
+  for (const path of ['/', '/trip', '/bookings']) {
     test(path, async ({ seeded: page }) => {
       await settle(page, path);
 
-      const covered = await page.evaluate(() => {
-        const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
-          (el.getAttribute('aria-label') ?? '').includes('Guide'),
-        );
-        if (!ask) return ['Ask is missing'];
-
-        const askBox = ask.getBoundingClientRect();
-        if (askBox.width <= 0 || askBox.height <= 0) return ['Ask is not visible'];
-
-        return [...document.querySelectorAll('button,[role="button"],[role="tab"]')]
-          .filter((el) => el !== ask && !ask.contains(el) && !el.contains(ask))
-          .filter((el) => {
+      /* Only page gutters, and measured from the viewport edges rather than
+         from padding alone, so a clearance put back as a margin or a narrower
+         width is caught too. Rows inside a gutter may be asymmetric. */
+      const imbalance = await page.evaluate(() => {
+        const width = window.innerWidth;
+        const gutters = [...document.querySelectorAll('[data-testid="page-gutter"]')]
+          .map((el) => {
+            const style = getComputedStyle(el);
             const box = el.getBoundingClientRect();
-            if (box.width <= 0 || box.height <= 0) return false;
-            return !(
-              askBox.right <= box.left ||
-              askBox.left >= box.right ||
-              askBox.bottom <= box.top ||
-              askBox.top >= box.bottom
-            );
+            return {
+              left: Math.round(box.left + (parseFloat(style.paddingLeft) || 0)),
+              right: Math.round(width - box.right + (parseFloat(style.paddingRight) || 0)),
+              width: box.width,
+              text: (el as HTMLElement).innerText?.trim().slice(0, 40) ?? '',
+            };
           })
-          .map((el) => el.getAttribute('aria-label') || (el as HTMLElement).innerText?.trim().slice(0, 40) || '(unlabelled)');
+          .filter((row) => row.width > 0 && row.text.length > 0);
+
+        if (gutters.length === 0) return ['no page gutters'];
+
+        return gutters
+          .filter((row) => Math.abs(row.left - row.right) > 1)
+          .map((row) => `${row.text}: left ${row.left} right ${row.right}`);
       });
 
-      expect(covered, `Ask covers a control on ${path}`).toEqual([]);
+      expect(imbalance, `uneven gutters on ${path}`).toEqual([]);
     });
   }
 
-  test('Ask does not clip the Home top-picks heading', async ({ seeded: page }) => {
-    await settle(page, '/');
-    await page.getByText(/Top picks for your|For when you arrive|Best use of|Closest to your mood/).first().waitFor({ timeout: 15_000 });
+  test('the map canvas uses the full screen width', async ({ seeded: page }) => {
+    await settle(page, '/map');
 
-    const clipped = await page.evaluate(() => {
-      const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
-        (el.getAttribute('aria-label') ?? '').includes('Guide'),
-      );
-      if (!ask) return ['Ask is missing'];
-      const askBox = ask.getBoundingClientRect();
-      const heading = [...document.querySelectorAll('div,span')].find(
-        (el) => el.childElementCount === 0 && /Top picks for your|For when you arrive|Best use of|Closest to your mood/.test(el.textContent ?? ''),
-      );
-      if (!heading) return ['Top picks heading is missing'];
-      const box = heading.getBoundingClientRect();
-      const overlaps = !(
-        askBox.right <= box.left ||
-        askBox.left >= box.right ||
-        askBox.bottom <= box.top ||
-        askBox.top >= box.bottom
-      );
-      return overlaps ? [heading.textContent ?? 'heading'] : [];
-    });
+    /* The canvas itself, not a fallback: while pins load, or with nothing to
+       plot, there is no canvas and this must fail rather than measure the page. */
+    const canvas = page.locator('iframe').first();
+    await canvas.waitFor({ state: 'visible', timeout: 15_000 });
+    const box = await canvas.boundingBox();
+    expect(box, 'map canvas has no box').not.toBeNull();
+    const gap = Math.round(page.viewportSize()!.width - (box!.x + box!.width));
 
-    expect(clipped, 'Ask covers the Home top-picks heading').toEqual([]);
+    expect(gap, 'map leaves a dead strip on the trailing edge').toBeLessThan(8);
   });
 });
 
 /**
- * Phone projects never open the 768-wide column. At that width the first Home
- * card sat under Ask, so a tap on the trailing edge opened the guide instead
- * of the place.
+ * Ask must not sit on another control.
+ *
+ * The gutters no longer reserve a column for it. On a scrolling tab it stays
+ * hidden at the top of the page, where it would sit on the Home chips, and
+ * comes out once the traveller scrolls; the map has no scroll and keeps it,
+ * so there it must not cover anything.
  */
-test('Ask does not cover a Home card at tablet and desktop widths', async ({ seeded: page }) => {
-  for (const viewport of [
-    { width: 768, height: 1024 },
-    { width: 1440, height: 900 },
-  ]) {
-    await page.setViewportSize(viewport);
+async function controlsUnderAsk(page: Page) {
+  return page.evaluate(() => {
+    const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
+      (el.getAttribute('aria-label') ?? '').includes('Guide'),
+    );
+    if (!ask) return ['Ask is missing'];
+
+    const askBox = ask.getBoundingClientRect();
+    if (askBox.width <= 0 || askBox.height <= 0) return ['Ask is not visible'];
+
+    return [...document.querySelectorAll('button,[role="button"],[role="tab"],a[href]')]
+      .filter((el) => el !== ask && !ask.contains(el) && !el.contains(ask))
+      .filter((el) => {
+        const box = el.getBoundingClientRect();
+        if (box.width <= 0 || box.height <= 0) return false;
+        return !(
+          askBox.right <= box.left ||
+          askBox.left >= box.right ||
+          askBox.bottom <= box.top ||
+          askBox.top >= box.bottom
+        );
+      })
+      .map((el) => el.getAttribute('aria-label') || (el as HTMLElement).innerText?.trim().slice(0, 40) || '(unlabelled)');
+  });
+}
+
+/** Whether a tap at the middle of Ask lands on Ask, rather than on what is under it. */
+async function askTakesTaps(page: Page) {
+  return page.evaluate(() => {
+    const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
+      (el.getAttribute('aria-label') ?? '').includes('Guide'),
+    );
+    if (!ask) return false;
+    const box = ask.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return !!hit && ask.contains(hit) && parseFloat(getComputedStyle(ask.parentElement ?? ask).opacity) > 0.5;
+  });
+}
+
+test.describe('Ask does not cover another control', () => {
+  test('/map', async ({ seeded: page }) => {
+    await settle(page, '/map');
+    expect(await controlsUnderAsk(page), 'Ask covers a control on /map').toEqual([]);
+  });
+
+  /* Home is always tall enough to scroll, so Ask must be out at its top. */
+  test('/ hides Ask at the top and shows it after a scroll', async ({ seeded: page }) => {
     await settle(page, '/');
+    await expect.poll(() => askTakesTaps(page), { message: 'Ask is out at the top of Home' }).toBe(false);
 
-    const covered = await page.evaluate(() => {
-      const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
-        (el.getAttribute('aria-label') ?? '').includes('Guide'),
-      );
-      if (!ask) return ['Ask is missing'];
+    /* Down, then back up a little: the reverse is what brings Ask out. */
+    await page.mouse.move(page.viewportSize()!.width / 2, page.viewportSize()!.height / 2);
+    await page.mouse.wheel(0, 600);
+    await page.waitForTimeout(300);
+    await page.mouse.wheel(0, -200);
+    await expect.poll(() => askTakesTaps(page), { message: 'Ask never comes out on Home' }).toBe(true);
+  });
 
-      const askBox = ask.getBoundingClientRect();
-      if (askBox.width <= 0 || askBox.height <= 0) return ['Ask is not visible'];
+  /* Plan and Bookings may be too short to scroll, and then Ask stays out —
+     so there it must not cover anything. Either way it has to be reachable. */
+  for (const path of ['/trip', '/bookings']) {
+    test(path, async ({ seeded: page }) => {
+      await settle(page, path);
+      await page.waitForTimeout(400);
 
-      return [...document.querySelectorAll('button,[role="button"],[role="tab"]')]
-        .filter((el) => el !== ask && !ask.contains(el) && !el.contains(ask))
-        .filter((el) => {
-          const box = el.getBoundingClientRect();
-          if (box.width <= 0 || box.height <= 0) return false;
-          return !(
-            askBox.right <= box.left ||
-            askBox.left >= box.right ||
-            askBox.bottom <= box.top ||
-            askBox.top >= box.bottom
-          );
-        })
-        .map((el) => el.getAttribute('aria-label') || (el as HTMLElement).innerText?.trim().slice(0, 40) || '(unlabelled)');
+      if (await askTakesTaps(page)) {
+        expect(await controlsUnderAsk(page), `Ask covers a control on ${path}`).toEqual([]);
+        return;
+      }
+
+      await page.mouse.move(page.viewportSize()!.width / 2, page.viewportSize()!.height / 2);
+      await page.mouse.wheel(0, 600);
+      await page.waitForTimeout(300);
+      await page.mouse.wheel(0, -200);
+      await expect.poll(() => askTakesTaps(page), { message: `Ask never comes out on ${path}` }).toBe(true);
     });
-
-    expect(covered, `Ask covers a control on Home at ${viewport.width}x${viewport.height}`).toEqual([]);
   }
+
+  /* Phone projects never open the tablet column, where the first Home card
+     reached under Ask. */
+  test('/ at tablet width keeps Ask out at the top', async ({ seeded: page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await settle(page, '/');
+    await expect.poll(() => askTakesTaps(page), { message: 'Ask is out at the top of Home at 768x1024' }).toBe(false);
+  });
 });
 
 test.describe('back works on a directly opened screen', () => {

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 type ChromeState = {
-  /** True while the traveller is scrolling down through content. */
+  /** True at the top of a scrolling tab screen and while scrolling down. */
   guideHidden: boolean;
   setGuideHidden: (hidden: boolean) => void;
 };

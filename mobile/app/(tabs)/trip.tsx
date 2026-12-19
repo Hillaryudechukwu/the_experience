@@ -27,7 +27,6 @@ import { Sheet } from '../../src/components/Sheet';
 import { StatusPill } from '../../src/components/StatusPill';
 import { isEditableStop, StopSheet, type StopTarget, type StopView } from '../../src/components/StopSheet';
 import {
-  ASK_CLEARANCE,
   Button,
   Card,
   Divider,
@@ -344,7 +343,7 @@ export default function TripScreen() {
           answers from exactly the travellers who skipped them — the reading
           was visible when we had one and unreachable when we did not. */}
       {journey ? (
-        <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+        <Gutter>
           <SectionHeader
             title="What we understood"
             caption="From what you told us about this trip"
@@ -377,7 +376,7 @@ export default function TripScreen() {
       ) : null}
 
       {/* ── Fixed commitments ──────────────────────────────────────────── */}
-      <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+      <Gutter>
         <SectionHeader title="Fixed commitments" action="Add" onAction={() => router.push('/anchors')} />
         {journey && journey.anchors.length === 0 ? (
           <Note icon={<Icon name="lock" size={16} color={colors.text.secondary} />}>
@@ -421,7 +420,7 @@ export default function TripScreen() {
       </Gutter>
 
       {/* ── Plan ───────────────────────────────────────────────────────── */}
-      <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+      <Gutter>
         <SectionHeader
           title="Your plan"
           action={itinerary ? 'Rebuild' : undefined}
@@ -430,7 +429,7 @@ export default function TripScreen() {
       </Gutter>
 
       {undo ? (
-        <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+        <Gutter>
           <View accessibilityLiveRegion="polite">
             <Card tone="warm">
               <Row justify="space-between" gap={space.sm} style={{ padding: space.sm, paddingLeft: space.md }}>
@@ -453,7 +452,7 @@ export default function TripScreen() {
       {isLoading ? <Loading /> : null}
 
       {!itinerary && !isLoading ? (
-        <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+        <Gutter>
           <EmptyState
             title="Nothing built yet"
             body={
@@ -474,7 +473,7 @@ export default function TripScreen() {
       ) : null}
 
       {itinerary?.days.map((day) => (
-        <Gutter key={day.id} style={{ marginTop: space.lg, paddingRight: ASK_CLEARANCE }}>
+        <Gutter key={day.id} style={{ marginTop: space.lg }}>
           {/* Stacked, not beside the date: a free-day summary is a full
               sentence and overflowed the right edge when it shared the row. */}
           <View style={{ marginBottom: space.sm, gap: space.xs }}>
@@ -513,7 +512,7 @@ export default function TripScreen() {
       ))}
 
       {itinerary ? (
-        <Gutter style={{ marginTop: space.lg, gap: space.sm, paddingRight: ASK_CLEARANCE }}>
+        <Gutter style={{ marginTop: space.lg, gap: space.sm }}>
           <Button
             label="Share my plan"
             tone="secondary"

@@ -6,7 +6,6 @@ import { useBookings, useCancelBooking, useCancellationQuote, type BookingSummar
 import { Icon } from '../../src/components/Icon';
 import { StatusPill, type StatusKind } from '../../src/components/StatusPill';
 import {
-  ASK_CLEARANCE,
   Button,
   Card,
   Divider,
@@ -112,7 +111,7 @@ export default function Bookings() {
   if (!bookings || bookings.length === 0) {
     return (
       <Screen>
-        <Gutter style={{ paddingTop: space.sm, paddingRight: ASK_CLEARANCE }}>
+        <Gutter style={{ paddingTop: space.sm }}>
           <T variant="displayL">Bookings</T>
           <EmptyState
             title="No bookings yet"
@@ -139,7 +138,7 @@ export default function Bookings() {
       </Gutter>
 
       {upcoming.length > 0 ? (
-        <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+        <Gutter>
           <SectionHeader title="Upcoming" />
           {upcoming.map((booking) => (
             <BookingCard key={booking.id} booking={booking} />
@@ -148,7 +147,7 @@ export default function Bookings() {
       ) : null}
 
       {past.length > 0 ? (
-        <Gutter style={{ paddingRight: ASK_CLEARANCE }}>
+        <Gutter>
           <SectionHeader title="History" />
           {past.map((booking) => (
             <BookingCard key={booking.id} booking={booking} />
