@@ -397,9 +397,11 @@ export default function Discover() {
       {/* ── Quick time ─────────────────────────────────────────────────── */}
       <Gutter>
         {/* Two questions now: how long today, and when the trip is. Wrapped,
-            so Explore my city is a whole chip rather than one cut off by the edge. */}
+            so Explore my city is a whole chip rather than one cut off by the edge.
+            The chips stop short of Ask, which sits beside this row at rest on
+            a small phone; the gutter itself stays equal. */}
         <SectionHeader title="What are you working with?" />
-        <Row gap={space.xs} wrap>
+        <Row gap={space.xs} wrap style={{ marginRight: 96 }}>
         <Chip
           label="Right now"
           selected={window === null && mood === null}

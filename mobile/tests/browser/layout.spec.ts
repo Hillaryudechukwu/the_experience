@@ -217,21 +217,27 @@ test.describe('tab screens keep equal side gutters', () => {
     test(path, async ({ seeded: page }) => {
       await settle(page, path);
 
+      /* Only page gutters, and measured from the viewport edges rather than
+         from padding alone, so a clearance put back as a margin or a narrower
+         width is caught too. Rows inside a gutter may be asymmetric. */
       const imbalance = await page.evaluate(() => {
         const width = window.innerWidth;
-        const samples = [...document.querySelectorAll('div')]
+        const gutters = [...document.querySelectorAll('[data-testid="page-gutter"]')]
           .map((el) => {
             const style = getComputedStyle(el);
-            const left = parseFloat(style.paddingLeft) || 0;
-            const right = parseFloat(style.paddingRight) || 0;
             const box = el.getBoundingClientRect();
-            return { left, right, width: box.width, text: (el as HTMLElement).innerText?.trim().slice(0, 40) ?? '' };
+            return {
+              left: Math.round(box.left + (parseFloat(style.paddingLeft) || 0)),
+              right: Math.round(width - box.right + (parseFloat(style.paddingRight) || 0)),
+              width: box.width,
+              text: (el as HTMLElement).innerText?.trim().slice(0, 40) ?? '',
+            };
           })
-          .filter((row) => row.left >= 16 && row.width > width * 0.7 && row.text.length > 0);
+          .filter((row) => row.width > 0 && row.text.length > 0);
 
-        if (samples.length === 0) return ['no padded page rows'];
+        if (gutters.length === 0) return ['no page gutters'];
 
-        return samples
+        return gutters
           .filter((row) => Math.abs(row.left - row.right) > 1)
           .map((row) => `${row.text}: left ${row.left} right ${row.right}`);
       });
@@ -243,27 +249,37 @@ test.describe('tab screens keep equal side gutters', () => {
   test('the map canvas uses the full screen width', async ({ seeded: page }) => {
     await settle(page, '/map');
 
-    const gap = await page.evaluate(() => {
-      const map = document.querySelector('iframe, canvas, [aria-label*="Map"], [aria-label*="map"]');
-      const box = (map ?? document.body).getBoundingClientRect();
-      return Math.round(window.innerWidth - box.right);
-    });
+    /* The canvas itself, not a fallback: while pins load, or with nothing to
+       plot, there is no canvas and this must fail rather than measure the page. */
+    const canvas = page.locator('iframe').first();
+    await canvas.waitFor({ state: 'visible', timeout: 15_000 });
+    const box = await canvas.boundingBox();
+    expect(box, 'map canvas has no box').not.toBeNull();
+    const gap = Math.round(page.viewportSize()!.width - (box!.x + box!.width));
 
     expect(gap, 'map leaves a dead strip on the trailing edge').toBeLessThan(8);
   });
 });
 
-test('Ask does not cover a tab', async ({ seeded: page }) => {
-  await settle(page, '/');
-
-  const covered = await page.evaluate(() => {
+/**
+ * Ask must not sit on another control while it is showing.
+ *
+ * Checked at rest, before any scroll, which is when Ask is always visible.
+ * The gutters no longer reserve a column for it, so this is what stops a row
+ * from drifting under the button: a tap there would open the guide instead.
+ */
+async function controlsUnderAsk(page: import('@playwright/test').Page) {
+  return page.evaluate(() => {
     const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
       (el.getAttribute('aria-label') ?? '').includes('Guide'),
     );
     if (!ask) return ['Ask is missing'];
-    const askBox = ask.getBoundingClientRect();
 
-    return [...document.querySelectorAll('[role="tab"]')]
+    const askBox = ask.getBoundingClientRect();
+    if (askBox.width <= 0 || askBox.height <= 0) return ['Ask is not visible'];
+
+    return [...document.querySelectorAll('button,[role="button"],[role="tab"],a[href]')]
+      .filter((el) => el !== ask && !ask.contains(el) && !el.contains(ask))
       .filter((el) => {
         const box = el.getBoundingClientRect();
         if (box.width <= 0 || box.height <= 0) return false;
@@ -274,10 +290,28 @@ test('Ask does not cover a tab', async ({ seeded: page }) => {
           askBox.top >= box.bottom
         );
       })
-      .map((el) => el.getAttribute('aria-label') || (el as HTMLElement).innerText?.trim() || '(unlabelled)');
+      .map((el) => el.getAttribute('aria-label') || (el as HTMLElement).innerText?.trim().slice(0, 40) || '(unlabelled)');
   });
+}
 
-  expect(covered, 'Ask covers a tab').toEqual([]);
+test.describe('Ask does not cover another control', () => {
+  for (const path of ['/', '/map', '/trip', '/bookings']) {
+    test(path, async ({ seeded: page }) => {
+      await settle(page, path);
+      expect(await controlsUnderAsk(page), `Ask covers a control on ${path}`).toEqual([]);
+    });
+  }
+
+  /* Phone projects never open the tablet column. Known overlap: at 768 the
+     first Home card's trailing edge sits under Ask. iOS ships iPhone-only
+     (supportsTablet false), so this only reaches the web build. Marked as an
+     expected failure so it goes red, and gets removed, once it is fixed. */
+  test('/ at tablet width', async ({ seeded: page }) => {
+    test.fail(true, 'first Home card sits under Ask at 768 wide');
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await settle(page, '/');
+    expect(await controlsUnderAsk(page), 'Ask covers a control on Home at 768x1024').toEqual([]);
+  });
 });
 
 test.describe('back works on a directly opened screen', () => {

@@ -90,7 +90,11 @@ export function Screen({
 
 /** Horizontal page gutter, used everywhere so edges line up across screens. */
 export function Gutter({ children, style }: { children: React.ReactNode; style?: StyleProp<ViewStyle> }) {
-  return <View style={[{ paddingHorizontal: space.lg }, style]}>{children}</View>;
+  return (
+    <View testID="page-gutter" style={[{ paddingHorizontal: space.lg }, style]}>
+      {children}
+    </View>
+  );
 }
 
 export function Row({
