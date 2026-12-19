@@ -10,6 +10,12 @@ import {
 } from '../api/hooks';
 import type { Journey } from '../api/types';
 import { addCalendarDays, clock, dayLabel, isoDate, minutesLabel, stayDayCount, stayRangeLabel } from '../lib/format';
+import {
+  acknowledgementChipSuffix,
+  acknowledgementLabel,
+  acknowledgeableCodes,
+  uniqueAcknowledgements,
+} from '../lib/scheduleAcknowledgements';
 import { radius, space, useTheme } from '../theme';
 import { Icon } from './Icon';
 import { Sheet } from './Sheet';
@@ -39,7 +45,8 @@ export type SlotSelection = {
   /** "14:00" — what the button and the screen reader say. */
   time: string;
   needsAcknowledge: boolean;
-  /** Complete, and acknowledged where the hours are unconfirmed. */
+  acknowledgements: string[];
+  /** Complete, and acknowledged where hours or travel are unconfirmed. */
   ready: boolean;
 };
 
@@ -112,6 +119,7 @@ export function buildLocalPreview({
           reason: null,
           code: null,
           acknowledge_required: false,
+          issues: [],
         };
       }),
     })),
@@ -160,7 +168,11 @@ export function initialChoice(days: SchedulePreviewDay[], preferredHour: number,
   return { date: ordered[0]?.date ?? null, suggestion: null, manual: false, time: '', acknowledged: false };
 }
 
-export function resolveSelection(preview: SchedulePreview, choice: SlotChoice): SlotSelection | null {
+export function resolveSelection(
+  preview: SchedulePreview,
+  choice: SlotChoice,
+  pendingAcknowledgements: readonly string[] = [],
+): SlotSelection | null {
   const day = preview.days.find((candidate) => candidate.date === choice.date);
   if (!day || !choice.date) return null;
 
@@ -170,26 +182,39 @@ export function resolveSelection(preview: SchedulePreview, choice: SlotChoice): 
 
     const time = `${match[1].padStart(2, '0')}:${match[2]}`;
     /* Typed by hand against hours we could not read: that is the traveller's call. */
-    const needsAcknowledge = !day.hours_known && preview.experience_id !== '';
+    const acknowledgements = uniqueAcknowledgements([
+      ...(!day.hours_known && preview.experience_id !== '' ? ['hours_unconfirmed'] : []),
+      ...pendingAcknowledgements,
+    ]);
 
     return {
       date: choice.date,
       starts_at: `${choice.date}T${time}:00`,
       time,
-      needsAcknowledge,
-      ready: !needsAcknowledge || choice.acknowledged,
+      needsAcknowledge: acknowledgements.length > 0,
+      acknowledgements,
+      ready: acknowledgements.length === 0 || choice.acknowledged,
     };
   }
 
   const suggestion = day.suggestions.find((candidate) => candidate.starts_at === choice.suggestion);
   if (!suggestion || !isOffered(day, suggestion)) return null;
 
+  const acknowledgements = uniqueAcknowledgements([
+    ...acknowledgeableCodes(suggestion.issues),
+    ...(suggestion.acknowledge_required && acknowledgeableCodes(suggestion.issues).length === 0
+      ? ['hours_unconfirmed']
+      : []),
+    ...pendingAcknowledgements,
+  ]);
+
   return {
     date: choice.date,
     starts_at: suggestion.starts_at,
     time: suggestion.label,
-    needsAcknowledge: suggestion.acknowledge_required,
-    ready: !suggestion.acknowledge_required || choice.acknowledged,
+    needsAcknowledge: acknowledgements.length > 0 || suggestion.acknowledge_required,
+    acknowledgements,
+    ready: !(acknowledgements.length > 0 || suggestion.acknowledge_required) || choice.acknowledged,
   };
 }
 
@@ -226,13 +251,14 @@ function Checkbox({ checked, onToggle, label }: { checked: boolean; onToggle: ()
   );
 }
 
-/** Day chips, suggested times, a time of your own, and the unconfirmed-hours acknowledgement. */
+/** Day chips, suggested times, a time of your own, and unconfirmed hours or travel. */
 export function SlotChooser({
   preview,
   days,
   choice,
   onChange,
   lockDay = false,
+  pendingAcknowledgements = [],
 }: {
   preview: SchedulePreview;
   days: SchedulePreviewDay[];
@@ -240,10 +266,11 @@ export function SlotChooser({
   onChange: (next: SlotChoice) => void;
   /** Keep the stop on its day: only the time is being changed. */
   lockDay?: boolean;
+  pendingAcknowledgements?: readonly string[];
 }) {
   const colors = useTheme();
   const day = days.find((candidate) => candidate.date === choice.date) ?? days[0];
-  const selection = resolveSelection(preview, choice);
+  const selection = resolveSelection(preview, choice, pendingAcknowledgements);
   const typed = choice.time.trim();
   const typedInvalid = choice.manual && typed.length > 0 && !TIME_PATTERN.test(typed);
   const offered = day ? day.suggestions.filter((suggestion) => isOffered(day, suggestion)) : [];
@@ -289,7 +316,7 @@ export function SlotChooser({
               const label = !usable
                 ? `${suggestion.label} · ${hasPassed(suggestion.starts_at) ? 'passed' : 'unavailable'}`
                 : suggestion.acknowledge_required
-                  ? `${suggestion.label} · hours unconfirmed`
+                  ? `${suggestion.label} · ${acknowledgementChipSuffix(acknowledgeableCodes(suggestion.issues))}`
                   : suggestion.label;
 
               return (
@@ -367,7 +394,7 @@ export function SlotChooser({
         <Checkbox
           checked={choice.acknowledged}
           onToggle={() => onChange({ ...choice, acknowledged: !choice.acknowledged })}
-          label="We could not confirm this place's opening hours for that time. I understand and want it in my plan anyway."
+          label={acknowledgementLabel(selection.acknowledgements)}
         />
       ) : null}
     </View>
@@ -380,6 +407,7 @@ export type AddToPlanChoice = {
   date: string;
   starts_at: string;
   acknowledge: boolean;
+  acknowledgements: string[];
   repeat?: { mode: 'move_existing' | 'add_another'; moveItemId?: string };
 };
 
@@ -415,6 +443,7 @@ export function AddToPlanSheet({
   busy,
   repeat,
   error,
+  pendingAcknowledgements = [],
   onConfirm,
   onCancelRepeat,
   onGoToTrip,
@@ -431,6 +460,7 @@ export function AddToPlanSheet({
   busy: boolean;
   repeat: RepeatVisitConflict | null;
   error: string | null;
+  pendingAcknowledgements?: readonly string[];
   onConfirm: (choice: AddToPlanChoice) => void;
   onCancelRepeat: () => void;
   onGoToTrip: () => void;
@@ -476,7 +506,12 @@ export function AddToPlanSheet({
     }
   }, [visible, preview, days, hour, today]);
 
-  const selection = preview && choice ? resolveSelection(preview, choice) : null;
+  useEffect(() => {
+    if (pendingAcknowledgements.length === 0) return;
+    setChoice((current) => (current ? { ...current, acknowledged: false } : current));
+  }, [pendingAcknowledgements]);
+
+  const selection = preview && choice ? resolveSelection(preview, choice, pendingAcknowledgements) : null;
   const existing = repeat?.existing_visits ?? preview?.existing_visits ?? [];
   const activeMove = moveId ?? existing[0]?.entry_id ?? null;
   const when = selection ? `${weekdayOf(selection.date)} at ${selection.time}` : null;
@@ -485,10 +520,17 @@ export function AddToPlanSheet({
   const submit = (mode?: 'move_existing' | 'add_another') => {
     if (!selection || !selection.ready || busy) return;
 
+    const acknowledgements = uniqueAcknowledgements([
+      ...selection.acknowledgements,
+      ...(!askingServer && choice?.acknowledged ? ['hours_unconfirmed'] : []),
+    ]);
+    const accepted = !!choice?.acknowledged;
+
     onConfirm({
       date: selection.date,
       starts_at: selection.starts_at,
-      acknowledge: (selection.needsAcknowledge || !askingServer) && !!choice?.acknowledged,
+      acknowledge: accepted && acknowledgements.includes('hours_unconfirmed'),
+      acknowledgements: accepted ? acknowledgements : [],
       ...(mode ? { repeat: { mode, moveItemId: mode === 'move_existing' ? (activeMove ?? undefined) : undefined } } : {}),
     });
   };
@@ -557,7 +599,13 @@ export function AddToPlanSheet({
                 </Note>
               ) : null}
 
-              <SlotChooser preview={preview} days={days} choice={choice} onChange={setChoice} />
+              <SlotChooser
+                preview={preview}
+                days={days}
+                choice={choice}
+                onChange={setChoice}
+                pendingAcknowledgements={pendingAcknowledgements}
+              />
             </>
           ) : null}
 

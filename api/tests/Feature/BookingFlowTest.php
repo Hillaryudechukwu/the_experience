@@ -249,7 +249,12 @@ class BookingFlowTest extends TestCase
             'provider_product_id' => $product->provider_product_id,
         ], $this->headers(['Idempotency-Key' => 'cancel-key']))->json('data');
 
-        $response = $this->postJson("/api/bookings/{$booking['id']}/cancel", [], $this->headers());
+        $quote = $this->postJson("/api/bookings/{$booking['id']}/cancellation-quote", [], $this->headers())
+            ->assertOk()
+            ->json('data');
+        $response = $this->postJson("/api/bookings/{$booking['id']}/cancel", [
+            'quote_hash' => $quote['quote_hash'],
+        ], $this->headers());
 
         $response->assertOk();
         $this->assertFalse($response->json('data.cancellable_here'));

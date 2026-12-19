@@ -43,6 +43,7 @@ export function StopSheet({
   dates,
   busy,
   error,
+  pendingAcknowledgements = [],
   onSave,
   onToggleLock,
   onRemove,
@@ -57,7 +58,8 @@ export function StopSheet({
   dates: string[];
   busy: boolean;
   error: string | null;
-  onSave: (change: { date: string; starts_at: string; acknowledge: boolean }) => void;
+  pendingAcknowledgements?: readonly string[];
+  onSave: (change: { date: string; starts_at: string; acknowledge: boolean; acknowledgements: string[] }) => void;
   onToggleLock: () => void;
   onRemove: () => void;
 }) {
@@ -98,6 +100,11 @@ export function StopSheet({
   }, [view, item?.id]);
 
   useEffect(() => {
+    if (pendingAcknowledgements.length === 0) return;
+    setChoice((current) => (current ? { ...current, acknowledged: false } : current));
+  }, [pendingAcknowledgements]);
+
+  useEffect(() => {
     if (!picking || !stop || !item || choice || days.length === 0) return;
 
     const elsewhere = days.find((day) => day.date !== stop.date)?.date ?? days[0].date;
@@ -107,7 +114,7 @@ export function StopSheet({
     setChoice(start.suggestion ? start : { ...start, manual: true, time: clock(item.starts_at, timezone) });
   }, [picking, stop, item, choice, days, timezone, view]);
 
-  const selection = preview && choice ? resolveSelection(preview, choice) : null;
+  const selection = preview && choice ? resolveSelection(preview, choice, pendingAcknowledgements) : null;
   const title = view === 'time' ? 'Change time' : view === 'day' ? 'Move to another day' : (item?.title ?? 'Stop');
   const when = selection ? `${weekdayOf(selection.date)} at ${selection.time}` : null;
   const stepsBack = (
@@ -170,7 +177,14 @@ export function StopSheet({
             ) : null}
 
             {preview && choice && days.length > 0 ? (
-              <SlotChooser preview={preview} days={days} choice={choice} onChange={setChoice} lockDay={view === 'time'} />
+              <SlotChooser
+                preview={preview}
+                days={days}
+                choice={choice}
+                onChange={setChoice}
+                lockDay={view === 'time'}
+                pendingAcknowledgements={pendingAcknowledgements}
+              />
             ) : null}
 
             {error ? <Note tone="warning">{error}</Note> : null}
@@ -193,7 +207,8 @@ export function StopSheet({
                 onSave({
                   date: selection.date,
                   starts_at: selection.starts_at,
-                  acknowledge: selection.needsAcknowledge && !!choice?.acknowledged,
+                  acknowledge: selection.acknowledgements.includes('hours_unconfirmed') && !!choice?.acknowledged,
+                  acknowledgements: choice?.acknowledged ? selection.acknowledgements : [],
                 });
               }}
             />

@@ -900,6 +900,7 @@ export type SlotSuggestion = {
   reason: string | null;
   code: string | null;
   acknowledge_required: boolean;
+  issues?: { code?: string; message?: string; acknowledgeable?: boolean }[];
 };
 
 export type SchedulePreviewDay = {
@@ -1148,6 +1149,7 @@ export type CancelBookingResult = BookingSummary & {
   message?: string;
   refund_expected?: boolean;
   pending?: boolean;
+  code?: string;
 };
 
 export function useBookings() {
@@ -1239,26 +1241,24 @@ export type CancellationQuote = {
   reason: string | null;
 };
 
+export function useCancellationQuote() {
+  return useMutation({
+    mutationFn: (bookingId: string) =>
+      wrapped(http.post<{ data: CancellationQuote }>(`/bookings/${bookingId}/cancellation-quote`, {})),
+    onError: reportFailure('check the cancellation terms'),
+  });
+}
+
 export function useCancelBooking() {
   const client = useQueryClient();
 
   return useMutation({
-    mutationFn: async (bookingId: string) => {
-      const quote = await wrapped(http.post<{ data: CancellationQuote }>(`/bookings/${bookingId}/cancellation-quote`, {}));
-      if (!quote.cancellable) {
-        return {
-          ...(await wrapped(http.get<{ data: BookingSummary }>(`/bookings/${bookingId}`))),
-          cancellable_here: false,
-          message: quote.reason ?? 'This booking cannot be cancelled here.',
-        } as CancelBookingResult;
-      }
-
-      return wrapped(
+    mutationFn: ({ bookingId, quoteHash }: { bookingId: string; quoteHash: string }) =>
+      wrapped(
         http.post<{ data: CancelBookingResult }>(`/bookings/${bookingId}/cancel`, {
-          quote_hash: quote.quote_hash,
+          quote_hash: quoteHash,
         }),
-      );
-    },
+      ),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ['bookings'] });
     },

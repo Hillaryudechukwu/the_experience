@@ -28,6 +28,7 @@ class ItineraryItem extends Model
             'ends_at' => 'immutable_datetime',
             'locked' => 'boolean',
             'times_in_utc' => 'boolean',
+            'acknowledgements' => 'array',
         ];
     }
 

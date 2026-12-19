@@ -2,7 +2,7 @@ import React from 'react';
 import { Linking, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
-import { useBookings, useCancelBooking, type BookingSummary } from '../../src/api/hooks';
+import { useBookings, useCancelBooking, useCancellationQuote, type BookingSummary } from '../../src/api/hooks';
 import { Icon } from '../../src/components/Icon';
 import { StatusPill, type StatusKind } from '../../src/components/StatusPill';
 import {
@@ -161,51 +161,63 @@ export default function Bookings() {
 
 function BookingCard({ booking }: { booking: BookingSummary }) {
   const colors = useTheme();
+  const quoteCancellation = useCancellationQuote();
   const cancel = useCancelBooking();
   const pill = pillFor(booking.state);
   const first = booking.items[0];
   const startsAt = startsAtOf(booking);
 
-  const onCancel = () => {
-    const fee = booking.cancellation?.fee_minor;
-    const refund = booking.cancellation?.refund_minor;
-    const currency = booking.cancellation?.currency ?? 'GBP';
-    const money = (minor: number) =>
-      new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(minor / 100);
-    const terms =
-      fee != null && refund != null
-        ? `Fee ${money(fee)}. Expected refund ${money(refund)}.`
-        : 'We will ask the supplier to cancel if they support it here.';
+  const onCancel = async () => {
+    try {
+      const quote = await quoteCancellation.mutateAsync(booking.id);
+      if (!quote.cancellable) {
+        showAlert('Could not cancel here', quote.reason ?? 'This booking cannot be cancelled here.');
+        return;
+      }
 
-    confirmAction('Cancel this booking?', terms, {
-      confirmLabel: 'Cancel booking',
-      cancelLabel: 'Keep it',
-      destructive: true,
-      onConfirm: async () => {
-        try {
-          const result = await cancel.mutateAsync(booking.id);
-          if (result.pending) {
+      const money = (minor: number) =>
+        new Intl.NumberFormat('en-GB', { style: 'currency', currency: quote.currency }).format(minor / 100);
+      const terms = `Fee ${money(quote.fee_minor)}. Expected refund ${money(quote.refund_minor)}.`;
+
+      confirmAction('Cancel this booking?', terms, {
+        confirmLabel: 'Cancel booking',
+        cancelLabel: 'Keep it',
+        destructive: true,
+        onConfirm: async () => {
+          try {
+            const result = await cancel.mutateAsync({ bookingId: booking.id, quoteHash: quote.quote_hash });
+            if (result.pending) {
+              showAlert(
+                'Cancellation pending',
+                result.message ?? 'The supplier has not confirmed the cancellation yet.',
+              );
+              return;
+            }
+            if (result.code === 'quote_changed' || result.code === 'quote_expired' || result.code === 'quote_required') {
+              showAlert(
+                'Cancellation terms changed',
+                result.message ?? 'Review the new quote before confirming.',
+              );
+              return;
+            }
+            if (result.cancellable_here === false) {
+              showAlert('Could not cancel here', result.message ?? 'Please cancel with the supplier.');
+              return;
+            }
             showAlert(
-              'Cancellation pending',
-              result.message ?? 'The supplier has not confirmed the cancellation yet.',
+              'Cancelled',
+              result.refund_expected
+                ? 'The supplier has cancelled it. Any refund follows their policy.'
+                : 'This booking is cancelled.',
             );
-            return;
+          } catch {
+            /* useCancelBooking already alerts */
           }
-          if (result.cancellable_here === false) {
-            showAlert('Could not cancel here', result.message ?? 'Please cancel with the supplier.');
-            return;
-          }
-          showAlert(
-            'Cancelled',
-            result.refund_expected
-              ? 'The supplier has cancelled it. Any refund follows their policy.'
-              : 'This booking is cancelled.',
-          );
-        } catch {
-          /* useCancelBooking already alerts */
-        }
-      },
-    });
+        },
+      });
+    } catch {
+      /* useCancellationQuote already alerts */
+    }
   };
 
   return (
@@ -281,11 +293,11 @@ function BookingCard({ booking }: { booking: BookingSummary }) {
 
           {canCancel(booking) ? (
             <Button
-              label={cancel.isPending ? 'Cancelling…' : 'Cancel'}
+              label={quoteCancellation.isPending || cancel.isPending ? 'Cancelling…' : 'Cancel'}
               tone="secondary"
               size="small"
-              onPress={onCancel}
-              disabled={cancel.isPending}
+              disabled={quoteCancellation.isPending || cancel.isPending}
+              onPress={() => void onCancel()}
             />
           ) : null}
         </Row>
