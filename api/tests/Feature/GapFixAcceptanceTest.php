@@ -1229,6 +1229,58 @@ class GapFixAcceptanceTest extends TestCase
         $this->postJson('/api/itinerary-items/restore', ['token' => $token], ['X-Guest-Token' => $guest->token])
             ->assertCreated();
         $this->assertSame(2, ItineraryItem::query()->count());
+        $this->assertSame(
+            ['travel_unavailable'],
+            ItineraryItem::query()->findOrFail($added['id'])->acknowledgements,
+        );
+    }
+
+    public function test_restore_refuses_travel_that_became_unavailable_after_a_verified_save(): void
+    {
+        $this->app->instance(RoutingProvider::class, new FixedRoutingProvider(15));
+        [$guest, $trip, $first, $second, $friday] = $this->twoStops();
+        $this->add($guest, $trip, $first, $friday, '14:00', 'restore-verified-first')->assertCreated();
+        $added = $this->add($guest, $trip, $second, $friday, '16:00', 'restore-verified-second')->assertCreated()->json('data');
+
+        $this->assertSame([], ItineraryItem::query()->findOrFail($added['id'])->acknowledgements);
+
+        $token = $this->deleteJson("/api/itinerary-items/{$added['id']}", [], ['X-Guest-Token' => $guest->token])
+            ->assertOk()
+            ->json('undo.token');
+
+        $this->app->instance(RoutingProvider::class, new FixedRoutingProvider(fail: true));
+
+        $restore = $this->postJson('/api/itinerary-items/restore', ['token' => $token], ['X-Guest-Token' => $guest->token]);
+
+        $restore->assertStatus(422);
+        $this->assertSame('travel_unavailable', $restore->json('code'));
+        $this->assertTrue((bool) $restore->json('acknowledge_required'));
+        $this->assertSame(1, ItineraryItem::query()->count());
+        $this->assertTrue(ItineraryItem::query()->where('experience_id', $first->id)->exists());
+    }
+
+    public function test_restore_keeps_a_stop_saved_with_unconfirmed_hours(): void
+    {
+        [$guest, $trip, $experience, $friday] = $this->bangkok(['fri' => [['09:00', '18:00']]]);
+        $experience->place->update(['opening_hours' => null]);
+        $created = $this->add($guest, $trip, $experience, $friday, '14:00', 'restore-hours', true)->assertCreated()->json('data');
+
+        $this->assertSame(
+            ['hours_unconfirmed'],
+            ItineraryItem::query()->findOrFail($created['id'])->acknowledgements,
+        );
+
+        $token = $this->deleteJson("/api/itinerary-items/{$created['id']}", [], ['X-Guest-Token' => $guest->token])
+            ->assertOk()
+            ->json('undo.token');
+
+        $this->postJson('/api/itinerary-items/restore', ['token' => $token], ['X-Guest-Token' => $guest->token])
+            ->assertCreated();
+        $this->assertSame(1, ItineraryItem::query()->count());
+        $this->assertSame(
+            ['hours_unconfirmed'],
+            ItineraryItem::query()->findOrFail($created['id'])->acknowledgements,
+        );
     }
 
     public function test_same_day_time_change_refuses_an_overlap_and_keeps_the_original_time(): void

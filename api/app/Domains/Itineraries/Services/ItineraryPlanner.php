@@ -18,6 +18,7 @@ use App\Domains\Recommendations\Scoring\ExperienceScorer;
 use App\Domains\Shared\ValueObjects\Actor;
 use App\Domains\Shared\ValueObjects\GeoPoint;
 use App\Domains\Shared\ValueObjects\TimeWindow;
+use App\Domains\Experiences\Models\Experience;
 use App\Domains\Trips\Models\Itinerary;
 use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
@@ -580,8 +581,48 @@ class ItineraryPlanner
                 }
             }
 
+            $itinerary = $itinerary->fresh(['days.items.experience.place', 'days.items.anchor', 'trip.journey.destination', 'trip.journey.anchors']);
+            $this->recordAcceptedWarnings($itinerary);
+
             return $itinerary->fresh(['days.items']);
         });
+    }
+
+    /**
+     * Generation may place a stop whose hours are unknown. Record those
+     * warnings so undo can put the same stop back without treating a later
+     * travel failure as already accepted.
+     */
+    private function recordAcceptedWarnings(Itinerary $itinerary): void
+    {
+        $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
+
+        foreach ($itinerary->days as $day) {
+            foreach ($day->items as $item) {
+                if ($item->experience_id === null) {
+                    continue;
+                }
+
+                $experience = $item->experience ?? Experience::with('place')->find($item->experience_id);
+                if ($experience === null) {
+                    continue;
+                }
+
+                $starts = CarbonImmutable::parse($item->starts_at)->setTimezone($timezone);
+                $duration = max(1, (int) CarbonImmutable::parse($item->starts_at)->diffInMinutes(CarbonImmutable::parse($item->ends_at)));
+                $evaluated = $this->schedule->evaluate($itinerary, $experience, $starts, $duration, $item->id);
+                $acks = [];
+
+                foreach ($evaluated['result']['issues'] ?? [] as $issue) {
+                    $code = (string) ($issue['code'] ?? '');
+                    if (($issue['acknowledgeable'] ?? false) && in_array($code, ['hours_unconfirmed', 'travel_unconfirmed', 'travel_unavailable'], true)) {
+                        $acks[] = $code;
+                    }
+                }
+
+                $item->update(['acknowledgements' => array_values(array_unique($acks))]);
+            }
+        }
     }
 
     /** @param list<DayPlan> $plans */

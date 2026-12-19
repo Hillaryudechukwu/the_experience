@@ -469,6 +469,7 @@ class ItineraryItemController extends ApiController
                     'ends_at' => $ends->utc(),
                     'times_in_utc' => true,
                     'locked' => array_key_exists('locked', $data) ? (bool) $data['locked'] : $model->locked,
+                    'acknowledgements' => $this->storedAcknowledgements($this->acknowledgements($data)),
                 ]);
                 $this->schedule->recomputeDayTravel($plan->fresh(['days.items.experience.place', 'trip.journey.destination', 'trip.journey.anchors']), $model->day->date->toDateString());
                 $this->revisions->bump($plan);
@@ -511,6 +512,7 @@ class ItineraryItemController extends ApiController
             'locked' => $model->locked,
             'plan_version' => $model->day->itinerary->version,
             'booking_id' => $model->booking_id,
+            'acknowledgements' => $model->acknowledgements,
         ];
 
         $this->events->record($this->actor($request), 'remove_from_itinerary', [
@@ -619,10 +621,10 @@ class ItineraryItemController extends ApiController
                         $experience,
                         $starts,
                         max(1, (int) $starts->diffInMinutes($ends)),
-                        /* The stop was already on the plan. Revalidate hard
-                           conflicts, and keep the tentative warnings that
-                           applied when it was saved. */
-                        ['hours_unconfirmed', 'travel_unconfirmed', 'travel_unavailable'],
+                        /* Reuse the consent from the original save. A warning
+                           that appeared after that save still needs a fresh
+                           acknowledgement, which undo cannot collect. */
+                        $this->restoreAcknowledgements($snapshot['acknowledgements'] ?? null),
                         null,
                     );
                 }
@@ -645,6 +647,9 @@ class ItineraryItemController extends ApiController
                 'locked' => $snapshot['locked'],
                 'booking_id' => $snapshot['booking_id'] ?? null,
                 'times_in_utc' => true,
+                'acknowledgements' => is_array($snapshot['acknowledgements'] ?? null)
+                    ? $this->storedAcknowledgements(array_map('strval', $snapshot['acknowledgements']))
+                    : $snapshot['acknowledgements'] ?? null,
             ]);
 
             $this->schedule->recomputeDayTravel($plan->fresh(['days.items.experience.place', 'trip.journey.destination', 'trip.journey.anchors']), $snapshot['date']);
@@ -801,6 +806,7 @@ class ItineraryItemController extends ApiController
                 'starts_at' => $starts->utc(),
                 'ends_at' => $ends->utc(),
                 'times_in_utc' => true,
+                'acknowledgements' => $this->storedAcknowledgements($this->acknowledgements($data)),
             ]);
             $this->schedule->recomputeDayTravel($plan->fresh(['days.items.experience.place', 'trip.journey.destination', 'trip.journey.anchors']), $date);
             $this->revisions->bump($plan);
@@ -892,6 +898,7 @@ class ItineraryItemController extends ApiController
                 'reason' => $reason,
                 'sort' => $day->items()->count(),
                 'times_in_utc' => true,
+                'acknowledgements' => $this->storedAcknowledgements($acknowledgements),
             ]);
 
             $this->schedule->recomputeDayTravel($plan->fresh(['days.items.experience.place', 'trip.journey.destination', 'trip.journey.anchors']), $day->date->toDateString());
@@ -970,6 +977,7 @@ class ItineraryItemController extends ApiController
                 'ends_at' => $ends->utc(),
                 'times_in_utc' => true,
                 'sort' => $day->items()->where('id', '!=', $model->id)->count(),
+                'acknowledgements' => $this->storedAcknowledgements($acknowledgements),
             ]);
 
             $fresh = $plan->fresh(['days.items.experience.place', 'trip.journey.destination', 'trip.journey.anchors']);
@@ -1018,6 +1026,34 @@ class ItineraryItemController extends ApiController
         }
 
         return array_values(array_unique($acks));
+    }
+
+    /**
+     * @param  list<string>  $acknowledgements
+     * @return list<string>
+     */
+    private function storedAcknowledgements(array $acknowledgements): array
+    {
+        $known = ['hours_unconfirmed', 'travel_unconfirmed', 'travel_unavailable'];
+
+        return array_values(array_unique(array_values(array_filter(
+            $acknowledgements,
+            fn (string $code) => in_array($code, $known, true),
+        ))));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function restoreAcknowledgements(mixed $stored): array
+    {
+        if (! is_array($stored)) {
+            /* Stops saved before consent was recorded kept hours consent on
+               undo. Travel still has to be checked again. */
+            return ['hours_unconfirmed'];
+        }
+
+        return $this->storedAcknowledgements(array_map('strval', $stored));
     }
 
     /**
