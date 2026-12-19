@@ -47,7 +47,7 @@ export default function MapScreen() {
   const [selected, setSelected] = useState<ExperienceCard | null>(null);
   const [cluster, setCluster] = useState<ExperienceCard[] | null>(null);
 
-  const discovery = useDiscovery('now', { categories: filters, limit: 40 });
+  const discovery = useDiscovery('now', { categories: filters, limit: 40, include_unmapped: true });
   const cards = discovery.data?.data ?? [];
 
   const settled = !discovery.isLoading && !discovery.isError && !!discovery.data;
@@ -269,12 +269,11 @@ export default function MapScreen() {
   );
 }
 
-const ROW_ESTIMATE = 56;
-
 /**
- * Only rows that intersect the list viewport are mounted as buttons.
- * Overflowing rows keep a layout box even when clipped, and Ask sits just
- * below this list, so an unclipped off-screen row would sit under Ask.
+ * Every matching row stays mounted. The map iframe is outside tab order, so
+ * this list is how keyboard and screen-reader users reach overlapping or
+ * unmapped venues. Overflow stays clipped to the list viewport, and Ask
+ * clearance is padding rather than unmounting later rows.
  */
 function MapPlaceList({
   cards,
@@ -288,27 +287,6 @@ function MapPlaceList({
   reserveAsk: boolean;
 }) {
   const colors = useTheme();
-  const [offset, setOffset] = useState(0);
-  const [heights, setHeights] = useState<Record<string, number>>({});
-
-  const heightAt = (card: ExperienceCard) => heights[card.id] ?? ROW_ESTIMATE;
-  const tops: number[] = [];
-  let total = 0;
-  for (const card of cards) {
-    tops.push(total);
-    total += heightAt(card);
-  }
-
-  let start = 0;
-  while (start < cards.length && tops[start] + heightAt(cards[start]) <= offset) start += 1;
-  let end = start;
-  /* Mount a row only when it fits. A one-pixel remainder still created a
-     clipped button under the tab bar on short landscape screens. */
-  while (end < cards.length && tops[end] + heightAt(cards[end]) <= offset + listHeight + 1) end += 1;
-  if (end === start && start < cards.length) end = start + 1;
-
-  const topSpacer = start < cards.length ? tops[start] : total;
-  const bottomSpacer = Math.max(0, total - (end < cards.length ? tops[end] : total));
 
   return (
     <View style={{ maxHeight: listHeight, overflow: 'hidden' }}>
@@ -318,20 +296,13 @@ function MapPlaceList({
         tabIndex={0}
         style={{ maxHeight: listHeight }}
         contentContainerStyle={{ paddingHorizontal: space.lg, paddingBottom: reserveAsk ? space.sm : 72 }}
-        scrollEventThrottle={16}
-        onScroll={(event) => setOffset(event.nativeEvent.contentOffset.y)}
       >
-        {topSpacer > 0 ? <View style={{ height: topSpacer }} /> : null}
-        {cards.slice(start, end).map((card) => (
+        {cards.map((card) => (
           <Pressable
             key={card.id}
             accessibilityRole="button"
             accessibilityLabel={placeLabel(card)}
             onPress={() => onOpen(card)}
-            onLayout={(event) => {
-              const height = Math.round(event.nativeEvent.layout.height);
-              setHeights((current) => (current[card.id] === height ? current : { ...current, [card.id]: height }));
-            }}
             style={{
               minHeight: 44,
               justifyContent: 'center',
@@ -349,7 +320,6 @@ function MapPlaceList({
             </T>
           </Pressable>
         ))}
-        {bottomSpacer > 0 ? <View style={{ height: bottomSpacer }} /> : null}
       </ScrollView>
     </View>
   );

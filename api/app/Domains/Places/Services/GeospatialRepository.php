@@ -20,6 +20,12 @@ class GeospatialRepository
     /** Restrict a query on a table with lat/lng columns to a radius, ordered by distance. */
     public function withinRadius(Builder $query, string $table, GeoPoint $point, int $metres): Builder
     {
+        return $this->orderByDistance($this->constrainToRadius($query, $table, $point, $metres), $table, $point);
+    }
+
+    /** Radius predicate without ordering, so a parent query can sort its own rows. */
+    public function constrainToRadius(Builder $query, string $table, GeoPoint $point, int $metres): Builder
+    {
         if (DB::getDriverName() !== 'pgsql') {
             return $this->withinRadiusPortable($query, $table, $point, $metres);
         }
@@ -32,11 +38,23 @@ class GeospatialRepository
             ->whereRaw(
                 "earth_distance(ll_to_earth(?, ?), ll_to_earth({$table}.lat::float8, {$table}.lng::float8)) <= ?",
                 [$point->lat, $point->lng, $metres],
-            )
-            ->orderByRaw(
-                "earth_distance(ll_to_earth(?, ?), ll_to_earth({$table}.lat::float8, {$table}.lng::float8)) asc",
-                [$point->lat, $point->lng],
             );
+    }
+
+    public function orderByDistance(Builder $query, string $table, GeoPoint $point, bool $nullsLast = false): Builder
+    {
+        if (DB::getDriverName() !== 'pgsql') {
+            return $query;
+        }
+
+        if ($nullsLast) {
+            $query->orderByRaw("case when {$table}.id is null then 1 else 0 end");
+        }
+
+        return $query->orderByRaw(
+            "earth_distance(ll_to_earth(?, ?), ll_to_earth({$table}.lat::float8, {$table}.lng::float8)) asc",
+            [$point->lat, $point->lng],
+        );
     }
 
     /** Bounding box fallback for non-PostgreSQL drivers (used by some tests). */

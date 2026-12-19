@@ -46,6 +46,11 @@ class RecommendationService
     {
         $started = microtime(true);
 
+        /* Kids, Hidden gems and a category on this request are hard filters.
+           Categories remembered from the assistant are softer: if they empty
+           the answer, drop them and say so rather than leaving Now blank. */
+        $explicitCategories = ! empty($input['categories']);
+
         $input = $this->liveIntents->mergeInto($actor, $input);
         $context = $this->contextEngine->build($actor, $input);
         $candidates = $this->candidates->build($context, $input);
@@ -60,9 +65,12 @@ class RecommendationService
             }
         }
 
-        /* An explicit category is a hard filter. Kids, Hidden gems and search
-           intent must not silently become the unfiltered city when nothing
-           matches. Empty is the honest answer. */
+        if ($candidates === [] && ! $explicitCategories && ! empty($input['categories'])) {
+            $candidates = $this->candidates->build($context, array_diff_key($input, array_flip(['categories', 'radius_metres'])));
+            if ($candidates !== []) {
+                $relaxed[] = 'categories';
+            }
+        }
 
         /* Ask suppliers about today's inventory for a shortlist only — a live
            call per candidate would be both slow and rude to the provider. */

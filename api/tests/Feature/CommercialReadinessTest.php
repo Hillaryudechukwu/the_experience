@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Domains\Discovery\Services\CandidateBuilder;
+use App\Domains\Discovery\Services\ContextEngine;
 use App\Domains\Identity\Models\GuestSession;
 use App\Domains\Shared\ValueObjects\Actor;
+use Illuminate\Support\Facades\DB;
 use App\Domains\Trips\Models\Itinerary;
 use App\Domains\Trips\Models\ItineraryDay;
 use App\Domains\Trips\Models\ItineraryItem;
@@ -107,6 +110,38 @@ class CommercialReadinessTest extends TestCase
             ->firstWhere('date', $empty->date->toDateString());
         $this->assertSame('A free day: nothing else fits around your commitments', $free['summary']);
         $this->assertSame(0, $free['stop_count']);
+
+        $day->items()->create([
+            'kind' => 'meal',
+            'title' => 'Lunch',
+            'starts_at' => $friday->setTime(12, 30)->utc(),
+            'ends_at' => $friday->setTime(13, 30)->utc(),
+            'sort' => 10,
+        ]);
+
+        $withMeal = collect($this->getJson("/api/trips/{$trip->id}", ['X-Guest-Token' => $guest->token])->json('data.itinerary.days'))
+            ->firstWhere('date', $friday->toDateString());
+        $this->assertSame(3, $withMeal['stop_count']);
+        $this->assertSame('3 stops including 1 experience', $withMeal['count_label']);
+        $this->assertSame('1 experience planned around 1 fixed commitment', $withMeal['summary']);
+
+        $mealOnly = ItineraryDay::query()->create([
+            'itinerary_id' => $itinerary->id,
+            'date' => $friday->addDays(2)->toDateString(),
+            'summary' => 'A free day: everything we would suggest is already earlier in your plan',
+        ]);
+        $mealOnly->items()->create([
+            'kind' => 'meal',
+            'title' => 'Dinner',
+            'starts_at' => $friday->addDays(2)->setTime(19, 0)->utc(),
+            'ends_at' => $friday->addDays(2)->setTime(20, 0)->utc(),
+            'sort' => 1,
+        ]);
+
+        $kept = collect($this->getJson("/api/trips/{$trip->id}", ['X-Guest-Token' => $guest->token])->json('data.itinerary.days'))
+            ->firstWhere('date', $mealOnly->date->toDateString());
+        $this->assertSame('A free day: everything we would suggest is already earlier in your plan', $kept['summary']);
+        $this->assertSame('1 stop', $kept['count_label']);
     }
 
     public function test_r01_meal_stops_are_included_in_the_visible_day_total(): void
@@ -291,6 +326,151 @@ class CommercialReadinessTest extends TestCase
             'destination_id' => $destination->id,
             'limit' => 40,
         ], ['X-Guest-Token' => $guest->token])->json('data'))->firstWhere('id', $unmapped->id)['location']);
+    }
+
+    public function test_slug_only_discovery_does_not_return_another_citys_unmapped_venue(): void
+    {
+        $bangkok = $this->destination([
+            'slug' => 'bangkok-scope',
+            'name' => 'Bangkok',
+            'timezone' => 'Asia/Bangkok',
+            'lat' => 13.7563,
+            'lng' => 100.5018,
+        ]);
+        $london = $this->destination([
+            'slug' => 'london-scope',
+            'name' => 'London',
+            'timezone' => 'Europe/London',
+            'lat' => 51.5074,
+            'lng' => -0.1278,
+        ]);
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $mapped = $this->experience($bangkok, [
+            'slug' => 'bangkok-mapped',
+            'title' => 'Bangkok Mapped',
+            'lat' => 13.7563,
+            'lng' => 100.5018,
+        ]);
+        $foreign = $this->experience($london, ['slug' => 'london-unmapped', 'title' => 'London Unmapped']);
+        $foreign->update(['place_id' => null]);
+
+        $ids = collect($this->postJson('/api/discovery/now', [
+            'destination' => $bangkok->slug,
+            'limit' => 40,
+        ], ['X-Guest-Token' => $guest->token])->assertOk()->json('data'))->pluck('id')->all();
+
+        $this->assertSame([$mapped->id], $ids);
+        $this->assertNotContains($foreign->id, $ids);
+    }
+
+    public function test_precise_now_does_not_treat_unmapped_venues_as_nearby(): void
+    {
+        $destination = $this->destination([
+            'name' => 'Bangkok',
+            'timezone' => 'Asia/Bangkok',
+            'lat' => 13.7563,
+            'lng' => 100.5018,
+        ]);
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $mapped = $this->experience($destination, [
+            'slug' => 'nearby-mapped',
+            'title' => 'Nearby Mapped',
+            'lat' => 13.7563,
+            'lng' => 100.5018,
+        ]);
+        $unmapped = $this->experience($destination, ['slug' => 'nearby-unmapped', 'title' => 'Nearby Unmapped']);
+        $unmapped->update(['place_id' => null]);
+
+        $nearby = collect($this->postJson('/api/discovery/now', [
+            'destination_id' => $destination->id,
+            'lat' => 13.7563,
+            'lng' => 100.5018,
+            'location_precision' => 'precise',
+            'limit' => 40,
+        ], ['X-Guest-Token' => $guest->token])->assertOk()->json('data'))->pluck('id')->all();
+
+        $this->assertSame([$mapped->id], $nearby);
+
+        $map = collect($this->postJson('/api/discovery/now', [
+            'destination_id' => $destination->id,
+            'lat' => 13.7563,
+            'lng' => 100.5018,
+            'location_precision' => 'precise',
+            'include_unmapped' => true,
+            'limit' => 40,
+        ], ['X-Guest-Token' => $guest->token])->assertOk()->json('data'))->pluck('id')->all();
+
+        $this->assertEqualsCanonicalizing([$mapped->id, $unmapped->id], $map);
+    }
+
+    public function test_postgresql_candidates_keep_the_nearest_venues_before_the_limit(): void
+    {
+        if (DB::getDriverName() !== 'pgsql') {
+            $this->markTestSkipped('Nearest-first candidate order is the PostgreSQL earthdistance path.');
+        }
+
+        $destination = $this->destination([
+            'name' => 'Bangkok',
+            'timezone' => 'Asia/Bangkok',
+            'lat' => 13.7563,
+            'lng' => 100.5018,
+        ]);
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $actor = new Actor(guestSessionId: $guest->id);
+        $near = $this->experience($destination, ['slug' => 'near', 'title' => 'Near Hall', 'lat' => 13.7563, 'lng' => 100.5018]);
+        $mid = $this->experience($destination, ['slug' => 'mid', 'title' => 'Mid Hall', 'lat' => 13.7663, 'lng' => 100.5018]);
+        $far = $this->experience($destination, ['slug' => 'far', 'title' => 'Far Hall', 'lat' => 13.7963, 'lng' => 100.5018]);
+        $unmapped = $this->experience($destination, ['slug' => 'unmapped-near', 'title' => 'Unmapped Hall']);
+        $unmapped->update(['place_id' => null]);
+
+        $context = app(ContextEngine::class)->build($actor, [
+            'destination_id' => $destination->id,
+            'lat' => 13.7563,
+            'lng' => 100.5018,
+            'location_precision' => 'precise',
+            'surface' => 'now',
+        ]);
+
+        $ids = collect(app(CandidateBuilder::class)->build($context, [
+            'destination_id' => $destination->id,
+            'include_unmapped' => true,
+            'limit' => 2,
+        ]))->map(fn ($candidate) => $candidate->experience->id)->all();
+
+        $this->assertSame([$near->id, $mid->id], $ids);
+        $this->assertNotContains($far->id, $ids);
+        $this->assertNotContains($unmapped->id, $ids);
+    }
+
+    public function test_remembered_assistant_categories_relax_when_nothing_matches(): void
+    {
+        $destination = $this->destination();
+        $guest = GuestSession::create(['token' => Str::random(40)]);
+        $gallery = $this->experience($destination, [
+            'slug' => 'quiet-gallery',
+            'title' => 'Quiet Gallery',
+            'categories' => ['culture'],
+        ]);
+
+        $this->withHeader('X-Guest-Token', $guest->token)
+            ->postJson('/api/assistant/message', [
+                'destination_id' => $destination->id,
+                'lat' => $destination->lat,
+                'lng' => $destination->lng,
+                'message' => 'somewhere to eat',
+            ])
+            ->assertOk();
+
+        $now = $this->postJson('/api/discovery/now', [
+            'destination_id' => $destination->id,
+            'limit' => 40,
+        ], ['X-Guest-Token' => $guest->token])->assertOk();
+
+        $this->assertSame([$gallery->id], collect($now->json('data'))->pluck('id')->all());
+        $this->assertSame(
+            'Nothing matched that exactly, so these are the closest fit on everything else you asked for.',
+            $now->json('notice'),
+        );
     }
 
     public function test_r05_search_echoes_the_submitted_query(): void

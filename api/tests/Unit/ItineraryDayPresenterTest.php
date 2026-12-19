@@ -34,5 +34,10 @@ class ItineraryDayPresenterTest extends TestCase
             '3 experiences planned among 5 stops',
             $presenter->generatedSummary(3, 0, [], 5),
         );
+        $this->assertSame('2 stops', $presenter->countLabel(2, 0));
+        $this->assertSame(
+            '1 experience planned around 1 fixed commitment',
+            $presenter->generatedSummary(1, 1, [], 3),
+        );
     }
 }

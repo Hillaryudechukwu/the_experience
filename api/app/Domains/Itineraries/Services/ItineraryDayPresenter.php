@@ -49,7 +49,7 @@ class ItineraryDayPresenter
             return null;
         }
 
-        if ($experienceCount === $stopCount) {
+        if ($experienceCount === $stopCount || $experienceCount === 0) {
             return $stopCount === 1 ? '1 stop' : $stopCount.' stops';
         }
 
@@ -68,7 +68,8 @@ class ItineraryDayPresenter
             $experienceCount === 0 && $anchorCount > 0 => 'Built around your fixed commitments',
             $experienceCount === 0 && ($diagnostics['pool_size'] ?? 1) === 0 => 'A free day: everything we would suggest is already earlier in your plan',
             $experienceCount === 0 => 'A free day: nothing else fits around your commitments',
-            $stops > $experienceCount && $anchorCount > 0 && $stops === $experienceCount + $anchorCount => sprintf(
+            /* Meals add stops without changing the commitment sentence. */
+            $anchorCount > 0 => sprintf(
                 '%s around %d fixed commitment%s',
                 $planned,
                 $anchorCount,
@@ -81,8 +82,16 @@ class ItineraryDayPresenter
 
     private function summary(?string $persisted, int $stopCount, int $experienceCount, int $anchorCount): ?string
     {
-        if ($this->isCountTemplate($persisted) || ($stopCount > 0 && $this->isFreeDayNarrative($persisted))) {
+        if ($this->isCountTemplate($persisted)) {
             return $this->generatedSummary($experienceCount, $anchorCount, [], $stopCount);
+        }
+
+        /* Meals can sit on a free day. Keep the stored narrative until an
+           experience is actually added. */
+        if ($this->isFreeDayNarrative($persisted)) {
+            return $experienceCount === 0
+                ? $persisted
+                : $this->generatedSummary($experienceCount, $anchorCount, [], $stopCount);
         }
 
         if ($persisted === null || $persisted === '') {

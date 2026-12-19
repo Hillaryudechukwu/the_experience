@@ -620,8 +620,7 @@ test('R03 map list names venues rather than bare scores', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'K2 Kids Paid, score 74, open details' })).toBeVisible();
   await expect(page.getByText('2 on the map · 1 without a location')).toBeVisible();
 
-  /* The list windows rows so Ask cannot cover an off-screen button. Later
-     venues, including unmapped ones, stay reachable by scrolling the list. */
+  /* Later venues, including unmapped ones, stay reachable by scrolling the list. */
   const places = page.getByLabel('Places matching this map');
   await places.evaluate((node) => {
     const scroller = node instanceof HTMLElement && node.scrollHeight > node.clientHeight
@@ -636,7 +635,6 @@ test('R03 map list names venues rather than bare scores', async ({ page }) => {
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Open experience' })).toHaveCount(0);
 
-  /* Windowed rows unmount once the list is scrolled to the unmapped venue. */
   await places.evaluate((node) => {
     const scroller = node instanceof HTMLElement && node.scrollHeight > node.clientHeight
       ? node

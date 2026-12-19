@@ -790,13 +790,13 @@ function dayCountLabel(day: { items: ItineraryItem[]; count_label?: string | nul
   const stops = day.items.length;
   if (stops === 0) return null;
   const experiences = day.experience_count ?? day.items.filter((item) => item.kind === 'experience').length;
-  if (experiences === stops) return stops === 1 ? '1 stop' : `${stops} stops`;
+  if (experiences === stops || experiences === 0) return stops === 1 ? '1 stop' : `${stops} stops`;
 
   return `${stops} ${stops === 1 ? 'stop' : 'stops'} including ${experiences} ${experiences === 1 ? 'experience' : 'experiences'}`;
 }
 
 function isCountOnlySummary(summary: string): boolean {
-  return /^\d+ experiences? planned(?: around \d+ fixed commitments?| among \d+ stops)?$/.test(summary);
+  return /^\d+ experiences? planned(?: among \d+ stops)?$/.test(summary);
 }
 
 function hideDuplicateCountSummary(day: {

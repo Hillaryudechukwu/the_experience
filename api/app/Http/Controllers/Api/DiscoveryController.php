@@ -520,6 +520,7 @@ class DiscoveryController extends ApiController
             'free_only' => ['sometimes', 'boolean'],
             'max_price_minor' => ['sometimes', 'integer', 'min:0'],
             'radius_metres' => ['sometimes', 'integer', 'min:200', 'max:50000'],
+            'include_unmapped' => ['sometimes', 'boolean'],
         ]);
 
         $input = array_filter([
@@ -536,6 +537,7 @@ class DiscoveryController extends ApiController
             'free_only' => $request->boolean('free_only') ?: null,
             'max_price_minor' => $request->input('max_price_minor'),
             'radius_metres' => $request->input('radius_metres'),
+            'include_unmapped' => $request->boolean('include_unmapped') ?: null,
             'query' => $request->input('query'),
         ], fn ($v) => $v !== null);
 
