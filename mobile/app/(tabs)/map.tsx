@@ -272,8 +272,9 @@ export default function MapScreen() {
 /**
  * Every matching row stays mounted. The map iframe is outside tab order, so
  * this list is how keyboard and screen-reader users reach overlapping or
- * unmapped venues. Overflow stays clipped to the list viewport, and Ask
- * clearance is padding rather than unmounting later rows.
+ * unmapped venues. Overflow stays clipped to the list viewport, so later
+ * rows cannot sit under Ask, and Ask clearance is padding rather than
+ * unmounting those rows.
  */
 function MapPlaceList({
   cards,
