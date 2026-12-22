@@ -9,17 +9,28 @@ import {
   useCreateTrip,
   useJourney,
   useAcknowledgeRepeats,
+  currentPlanScope,
   usePlanCheck,
   usePlanReview,
+  useRefreshPlanCheck,
   useRemoveTripItem,
   useReplan,
   useRestoreTripItem,
   useTrip,
   useUpdateTripItem,
   recordEvents,
-  type PlanReview,
   type ReplanResult,
 } from '../../src/api/hooks';
+import {
+  PlanIdentityMismatch,
+  PlanScopeChanged,
+  issuesForItem,
+  matchesPlanIdentity,
+  planCheckView,
+  planIdentity,
+  reviewStatus,
+  type PlanCheckResult,
+} from '../../src/api/planCheck';
 import type { ItineraryItem } from '../../src/api/types';
 import { stayDates, weekdayOf } from '../../src/components/AddToPlanSheet';
 import { acknowledgementsFromError } from '../../src/lib/scheduleAcknowledgements';
@@ -86,6 +97,26 @@ export default function TripScreen() {
     trip?.itinerary?.edit_revision,
   );
   const acknowledgeRepeats = useAcknowledgeRepeats(session.tripId);
+  const refreshPlanCheck = useRefreshPlanCheck();
+  /* The schedule on screen. Every piece of advice below is shown only when it
+     was asked for, and answered, for exactly this. */
+  const shownIdentity = planIdentity(
+    currentPlanScope(),
+    session.tripId,
+    trip?.itinerary?.id,
+    trip?.itinerary?.edit_revision,
+  );
+  const shownKey = shownIdentity
+    ? `${shownIdentity.scope}|${shownIdentity.tripId}|${shownIdentity.itineraryId}|${shownIdentity.revision}`
+    : '';
+  const checkView = planCheckView({
+    current: shownIdentity,
+    data: planCheck.data,
+    error: planCheck.error,
+    isFetching: planCheck.isFetching,
+  });
+  const verifiedCheck = checkView.kind === 'result' ? checkView.review : undefined;
+  const [refreshing, setRefreshing] = useState(false);
   const updateItem = useUpdateTripItem();
   const removeItem = useRemoveTripItem();
   const restoreItem = useRestoreTripItem();
@@ -94,7 +125,9 @@ export default function TripScreen() {
   /* What the check said, shown ahead of any replan. `reviewError` is separate
      from `planReview` on purpose: a check that did not run must never be read
      as a check that found nothing. */
-  const [planReview, setPlanReview] = useState<PlanReview | null>(null);
+  const [reviewResult, setPlanReview] = useState<PlanCheckResult | null>(null);
+  /* A sheet opened for one schedule shows nothing once the plan moves on. */
+  const planReview = reviewResult && matchesPlanIdentity(reviewResult, shownIdentity) ? reviewResult.review : null;
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [stop, setStop] = useState<StopTarget | null>(null);
@@ -102,6 +135,14 @@ export default function TripScreen() {
   const [stopError, setStopError] = useState<string | null>(null);
   const [pendingAcknowledgements, setPendingAcknowledgements] = useState<string[]>([]);
   const [undo, setUndo] = useState<{ token: string; title: string; expiresAt: number } | null>(null);
+
+  /* A different schedule (or account) on screen: drop the previous answer and
+     any sheet built from it, rather than leave old advice beside new rows. */
+  useEffect(() => {
+    setPlanReview((previous) => (previous && !matchesPlanIdentity(previous, shownIdentity) ? null : previous));
+    setReviewOpen((open) => (open && !reviewError ? false : open));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownKey]);
 
   /* The undo offer lapses with the server's token. */
   useEffect(() => {
@@ -159,17 +200,31 @@ export default function TripScreen() {
     setReviewError(null);
     setPlanReview(null);
 
-    let result: PlanReview;
+    let result: PlanCheckResult;
     try {
-      result = await review.mutateAsync();
+      result = await review.mutateAsync(shownIdentity);
     } catch (cause) {
-      setReviewError(cause instanceof Error ? cause.message : 'The connection dropped. Try again.');
+      if (cause instanceof PlanScopeChanged) return;
+      setReviewError(
+        cause instanceof PlanIdentityMismatch
+          ? 'Your plan changed while it was being checked. It has been refreshed; check again.'
+          : cause instanceof Error
+            ? cause.message
+            : 'The connection dropped. Try again.',
+      );
+      setReviewOpen(true);
+      return;
+    }
+
+    /* A check that did not finish is a failure, whatever HTTP status carried it. */
+    if (reviewStatus(result.review) === 'failed') {
+      setReviewError('The plan check did not finish. Nothing was marked as clear.');
       setReviewOpen(true);
       return;
     }
 
     setPlanReview(result);
-    if (result.issues.length > 0) {
+    if (result.review.issues.length > 0) {
       setReviewOpen(true);
       return;
     }
@@ -436,36 +491,69 @@ export default function TripScreen() {
 
       {itinerary ? (
         <Gutter style={{ marginTop: space.sm }}>
-          {planCheck.isError ? (
-            <Note tone="warning">
-              We couldn't check this plan. Try again.
-            </Note>
-          ) : planCheck.isLoading && !planCheck.data ? (
-            <Note tone="info">Checking this plan…</Note>
-          ) : planCheck.data ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={planCheck.data.summary}
-              onPress={() => {
-                setPlanReview(planCheck.data);
-                setReviewError(null);
-                setReviewOpen(true);
-              }}
-            >
-              <Note tone={planCheck.data.all_clear ? 'success' : planCheck.data.issues.length > 0 ? 'warning' : 'info'}>
-                {planCheck.data.coverage === 'partial' && planCheck.data.issues.length === 0
-                  ? planCheck.data.summary
-                  : planCheck.data.issues.length > 0
-                    ? planCheck.data.summary
-                    : planCheck.data.all_clear
-                      ? planCheck.data.summary
-                      : 'We couldn\'t check this plan. Try again.'}
-              </Note>
-            </Pressable>
-          ) : null}
-          {planCheck.isError ? (
-            <Button label="Try again" tone="secondary" onPress={() => void planCheck.refetch()} />
-          ) : null}
+          <View accessibilityLiveRegion="polite">
+            {checkView.kind === 'failed' ? (
+              <View style={{ gap: space.xs }}>
+                <Note tone="warning">
+                  {checkView.retrying
+                    ? 'Checking this plan again…'
+                    : "We couldn't check this plan, so nothing is marked as clear. Your plan is unchanged."}
+                </Note>
+                <Button
+                  label="Try the check again"
+                  tone="secondary"
+                  loading={checkView.retrying}
+                  onPress={() => {
+                    if (planCheck.isFetching) return;
+                    void planCheck.refetch({ cancelRefetch: false });
+                  }}
+                />
+              </View>
+            ) : checkView.kind === 'refresh' ? (
+              <View style={{ gap: space.xs }}>
+                <Note tone="info">This plan changed while it was being checked. Refresh to check the latest version.</Note>
+                <Button
+                  label={refreshing || checkView.refreshing ? 'Refreshing…' : 'Refresh plan check'}
+                  tone="secondary"
+                  loading={refreshing || checkView.refreshing}
+                  onPress={async () => {
+                    if (refreshing || planCheck.isFetching) return;
+                    setRefreshing(true);
+                    try {
+                      await refreshPlanCheck(shownIdentity, session.tripId);
+                    } finally {
+                      setRefreshing(false);
+                    }
+                  }}
+                />
+              </View>
+            ) : checkView.kind === 'checking' ? (
+              <Note tone="info">Checking this plan…</Note>
+            ) : checkView.kind === 'result' ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={checkView.review.summary}
+                onPress={() => {
+                  if (!planCheck.data || !matchesPlanIdentity(planCheck.data, shownIdentity)) return;
+                  setPlanReview(planCheck.data);
+                  setReviewError(null);
+                  setReviewOpen(true);
+                }}
+              >
+                <Note
+                  tone={
+                    checkView.review.issues.length > 0
+                      ? 'warning'
+                      : checkView.status === 'complete' && checkView.review.all_clear
+                        ? 'success'
+                        : 'info'
+                  }
+                >
+                  {checkView.review.summary}
+                </Note>
+              </Pressable>
+            ) : null}
+          </View>
         </Gutter>
       ) : null}
 
@@ -545,7 +633,7 @@ export default function TripScreen() {
                   timezone={tz}
                   first={index === 0}
                   last={index === day.items.length - 1}
-                  warnings={issuesForItem(planCheck.data, item.id)}
+                  warnings={issuesForItem(verifiedCheck, item.id)}
                   onOpen={() => item.experience && router.push(`/experience/${item.experience.id}`)}
                   onEdit={isEditableStop(item) ? () => openStop({ item, date: day.date }) : undefined}
                 />
@@ -736,8 +824,25 @@ export default function TripScreen() {
                                 : [];
                               const ids = visits.map((visit) => visit.entry_id);
                               if (ids.length === 0) return;
-                              const next = await acknowledgeRepeats.mutateAsync(ids);
-                              setPlanReview(next);
+                              const advisedFor = reviewResult?.identity;
+                              if (!advisedFor || acknowledgeRepeats.isPending) return;
+                              try {
+                                const next = await acknowledgeRepeats.mutateAsync({ entryIds: ids, identity: advisedFor });
+                                if (reviewStatus(next.review) === 'failed') {
+                                  setPlanReview(null);
+                                  setReviewError('Your choice was saved, but the plan check did not finish. Nothing was marked as clear.');
+                                  return;
+                                }
+                                setPlanReview(next);
+                              } catch (cause) {
+                                if (cause instanceof PlanScopeChanged) return;
+                                setPlanReview(null);
+                                setReviewError(
+                                  cause instanceof PlanIdentityMismatch
+                                    ? 'Your plan changed, so these visits were not confirmed. Check the latest plan.'
+                                    : 'We could not confirm these visits. Check the plan again before relying on it.',
+                                );
+                              }
                             }}
                           />
                         ) : null}
@@ -810,19 +915,6 @@ function hideDuplicateCountSummary(day: {
   /* The count label is the visible total. A second count sentence is how
      "5 stops including 3 experiences" sat beside "3 experiences planned". */
   return Boolean(day.count_label) || (day.experience_count ?? day.items.filter((item) => item.kind === 'experience').length) === day.items.length;
-}
-
-function issuesForItem(review: PlanReview | undefined, itemId: string): string[] {
-  if (!review) return [];
-
-  return review.issues
-    .filter((issue) => {
-      if (issue.entry_id === itemId) return true;
-      const visits = Array.isArray(issue.evidence?.visits) ? (issue.evidence?.visits as { entry_id?: string }[]) : [];
-
-      return visits.some((visit) => visit.entry_id === itemId);
-    })
-    .map((issue) => issue.message);
 }
 
 /** One row of the vertical timeline, with its rail and marker. */

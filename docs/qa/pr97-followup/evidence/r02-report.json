@@ -1,0 +1,120 @@
+{
+    "slug": "bangkok",
+    "name": "Bangkok",
+    "published": 8,
+    "family_tagged": 0,
+    "free_flag": 1,
+    "untagged": 0,
+    "sources": {
+        "seed_demo": 8
+    },
+    "family_titles": [],
+    "published_ids": [
+        "01a29dec-06ca-705e-a6f7-297262f935e7",
+        "01a29dec-0699-7107-9b6d-22110077a5bc",
+        "01a29dec-06ea-725b-bbbd-11623f78cac3",
+        "01a29dec-06f8-725d-965d-e94b0db8019c",
+        "01a29dec-06aa-7217-b00c-f98d38b3c056",
+        "01a29dec-06a1-70c7-9d56-3fb167661396",
+        "01a29dec-0691-73b6-bf61-eaa8221c9143",
+        "01a29dec-06b2-73e3-9eca-e321d2117826"
+    ],
+    "family_ids": [],
+    "free_ids": [
+        "01a29dec-06ca-705e-a6f7-297262f935e7"
+    ],
+    "untagged_ids": [],
+    "category_assignments": {
+        "01a29dec-06ca-705e-a6f7-297262f935e7": {
+            "title": "Chatuchak Weekend Market",
+            "categories": [
+                "must_experience",
+                "half_day",
+                "local_favourite",
+                "free"
+            ],
+            "data_source": "seed_demo",
+            "is_free": true
+        },
+        "01a29dec-0699-7107-9b6d-22110077a5bc": {
+            "title": "Grand Palace and Wat Phra Kaew",
+            "categories": [
+                "iconic",
+                "must_experience",
+                "culture",
+                "half_day"
+            ],
+            "data_source": "seed_demo",
+            "is_free": false
+        },
+        "01a29dec-06ea-725b-bbbd-11623f78cac3": {
+            "title": "Jim Thompson House",
+            "categories": [
+                "culture",
+                "hidden_gem",
+                "half_day",
+                "must_experience"
+            ],
+            "data_source": "seed_demo",
+            "is_free": false
+        },
+        "01a29dec-06f8-725d-965d-e94b0db8019c": {
+            "title": "Rooftop drink in Silom",
+            "categories": [
+                "nightlife",
+                "romantic",
+                "iconic",
+                "book_ahead"
+            ],
+            "data_source": "seed_demo",
+            "is_free": false
+        },
+        "01a29dec-06aa-7217-b00c-f98d38b3c056": {
+            "title": "Thonburi canal long-tail",
+            "categories": [
+                "hidden_gem",
+                "local_favourite",
+                "half_day",
+                "weather_dependent"
+            ],
+            "data_source": "seed_demo",
+            "is_free": false
+        },
+        "01a29dec-06a1-70c7-9d56-3fb167661396": {
+            "title": "Wat Arun at golden hour",
+            "categories": [
+                "iconic",
+                "must_experience",
+                "culture",
+                "romantic",
+                "weather_dependent"
+            ],
+            "data_source": "seed_demo",
+            "is_free": false
+        },
+        "01a29dec-0691-73b6-bf61-eaa8221c9143": {
+            "title": "Wat Pho at opening",
+            "categories": [
+                "iconic",
+                "must_experience",
+                "culture",
+                "half_day"
+            ],
+            "data_source": "seed_demo",
+            "is_free": false
+        },
+        "01a29dec-06b2-73e3-9eca-e321d2117826": {
+            "title": "Yaowarat street dinner",
+            "categories": [
+                "food_experience",
+                "must_experience",
+                "local_favourite",
+                "nightlife"
+            ],
+            "data_source": "seed_demo",
+            "is_free": false
+        }
+    },
+    "writes": 0,
+    "correction": "No published venue currently carries the family category. Kids must return an empty set, not the unfiltered catalogue. Do not tag every venue as family. Review parks, zoos and genuinely child-suitable places before any human-approved correction."
+}

@@ -1,0 +1,15 @@
+Original client (HEAD 3a1fa63 mobile/src/api/hooks.ts and mobile/app/(tabs)/trip.tsx), fresh web export,
+plan-check.spec.ts, phone project, route mocks, 2026-12-22:
+FAILED  FIX01 delayed check, server echoes newer plan
+FAILED  FIX01 delayed check, server answers 409 stale_revision
+FAILED  FIX01 replacement itinerary at the same revision
+FAILED  FIX01 persistent mismatch stops after one refresh
+FAILED  FIX01 interrupted trip refresh
+FAILED  FIX02 failed result over HTTP 200 offers retry
+FAILED  FIX02 HTTP 503 offers retry (partly wording: old screen had "Try again" for transport errors)
+FAILED  FIX02 offline offers retry (same note)
+PASSED  FIX01 revision zero shown when it matches (regression guard)
+PASSED  FIX02 partial/partial/complete distinct (regression guard)
+
+Original API (HEAD 3a1fa63 TripController.php), CommercialReadinessTest new tests: 12 of 13 failed;
+test_bangkok_schedule_warnings_appear_on_the_automatic_get passed (regression guard).

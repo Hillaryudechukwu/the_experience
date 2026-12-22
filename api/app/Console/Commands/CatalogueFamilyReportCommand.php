@@ -57,6 +57,22 @@ class CatalogueFamilyReportCommand extends Command
             'untagged' => $untagged->count(),
             'sources' => $sources,
             'family_titles' => $family->pluck('title')->values()->all(),
+            /* Canonical ids, so the report can be compared with what discovery
+               actually returned for the same destination and filters. */
+            'published_ids' => $published->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
+            'family_ids' => $family->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
+            'free_ids' => $published->where('is_free', true)->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
+            'untagged_ids' => $untagged->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
+            'category_assignments' => $published
+                ->mapWithKeys(fn (Experience $experience) => [
+                    (string) $experience->id => [
+                        'title' => $experience->title,
+                        'categories' => $experience->categories->pluck('key')->values()->all(),
+                        'data_source' => (string) ($experience->data_source ?? 'unknown'),
+                        'is_free' => (bool) $experience->is_free,
+                    ],
+                ])
+                ->all(),
             'writes' => 0,
             'correction' => $family->isEmpty()
                 ? 'No published venue currently carries the family category. Kids must return an empty set, not the unfiltered catalogue. Do not tag every venue as family. Review parks, zoos and genuinely child-suitable places before any human-approved correction.'

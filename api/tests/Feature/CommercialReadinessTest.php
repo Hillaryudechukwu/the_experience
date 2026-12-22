@@ -7,6 +7,9 @@ namespace Tests\Feature;
 use App\Domains\Discovery\Services\CandidateBuilder;
 use App\Domains\Discovery\Services\ContextEngine;
 use App\Domains\Identity\Models\GuestSession;
+use App\Domains\Itineraries\Services\PlanReviewService;
+use App\Domains\Itineraries\Services\ScheduleEvaluator;
+use Illuminate\Support\Facades\Log;
 use App\Domains\Shared\ValueObjects\Actor;
 use Illuminate\Support\Facades\DB;
 use App\Domains\Trips\Models\Itinerary;
@@ -261,6 +264,15 @@ class CommercialReadinessTest extends TestCase
         $this->assertSame(0, $payload['writes']);
         $this->assertSame($before, \App\Domains\Experiences\Models\Experience::query()->count());
         $this->assertArrayHasKey('family_tagged', $payload);
+
+        /* Ids, so R02 can compare the report with discovery's actual answer. */
+        $this->assertCount($payload['published'], $payload['published_ids']);
+        $this->assertCount($payload['family_tagged'], $payload['family_ids']);
+        $this->assertCount($payload['free_flag'], $payload['free_ids']);
+        $this->assertCount($payload['published'], $payload['category_assignments']);
+        foreach ($payload['family_ids'] as $id) {
+            $this->assertContains('family', $payload['category_assignments'][$id]['categories']);
+        }
     }
 
     public function test_r04_review_is_read_only_and_separates_timing_from_repeats(): void
@@ -495,6 +507,372 @@ class CommercialReadinessTest extends TestCase
         $this->assertSame('zzqxnonexistent987', $empty->json('interpreted.query'));
         $this->assertSame([], $empty->json('data'));
         $this->assertNull($empty->json('notice'));
+    }
+
+    /* ── PR #97 follow-up: FIX01 assessment identity ─────────────────── */
+
+    public function test_fix01_review_names_the_plan_it_assessed(): void
+    {
+        [$guest, $trip] = $this->r04Fixture();
+        $current = $this->currentPlan($trip);
+
+        $data = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->assertOk()->json('data');
+
+        $this->assertSame($trip->id, $data['trip_id']);
+        $this->assertSame($current->id, $data['itinerary_id']);
+        $this->assertSame((int) $current->edit_revision, $data['revision']);
+        $this->assertSame('partial' === $data['coverage'] ? 'partial' : 'complete', $data['status']);
+    }
+
+    public function test_fix01_delayed_review_for_an_older_revision_is_refused(): void
+    {
+        [$guest, $trip] = $this->r04Fixture();
+        $displayed = $this->currentPlan($trip);
+        $shown = (int) $displayed->edit_revision;
+
+        /* Client B saves: the revision moves on while A still shows $shown. */
+        $displayed->increment('edit_revision');
+
+        $stale = $this->getJson(
+            "/api/trips/{$trip->id}/review?itinerary_id={$displayed->id}&revision={$shown}",
+            $this->as($guest),
+        )->assertStatus(409);
+
+        $this->assertSame('stale_revision', $stale->json('code'));
+        $this->assertSame($shown + 1, $stale->json('revision'));
+        $this->assertSame($displayed->id, $stale->json('itinerary_id'));
+        $this->assertNull($stale->json('data'));
+
+        $this->postJson("/api/trips/{$trip->id}/review", [
+            'itinerary_id' => $displayed->id,
+            'revision' => $shown,
+        ], $this->as($guest))->assertStatus(409)->assertJsonPath('code', 'stale_revision');
+
+        $fresh = $this->getJson(
+            "/api/trips/{$trip->id}/review?itinerary_id={$displayed->id}&revision=".($shown + 1),
+            $this->as($guest),
+        )->assertOk()->json('data');
+        $this->assertSame($shown + 1, $fresh['revision']);
+        $this->assertSame(5, $fresh['timing_issue_count']);
+    }
+
+    public function test_fix01_replacement_itinerary_with_the_same_revision_is_refused(): void
+    {
+        [$guest, $trip] = $this->r04Fixture();
+        $old = $this->currentPlan($trip);
+        $revision = (int) $old->edit_revision;
+        $replacement = $this->replaceCurrentPlan($old, $revision);
+
+        $stale = $this->getJson(
+            "/api/trips/{$trip->id}/review?itinerary_id={$old->id}&revision={$revision}",
+            $this->as($guest),
+        )->assertStatus(409);
+        $this->assertSame($replacement->id, $stale->json('itinerary_id'));
+        $this->assertSame($revision, $stale->json('revision'));
+
+        $ok = $this->getJson(
+            "/api/trips/{$trip->id}/review?itinerary_id={$replacement->id}&revision={$revision}",
+            $this->as($guest),
+        )->assertOk()->json('data');
+        $this->assertSame($replacement->id, $ok['itinerary_id']);
+        $this->assertSame(0, $ok['entries_checked']);
+    }
+
+    public function test_fix01_revision_zero_is_a_real_revision(): void
+    {
+        [$guest, $trip] = $this->r04Fixture();
+        $plan = $this->currentPlan($trip);
+        $plan->forceFill(['edit_revision' => 0])->save();
+
+        $ok = $this->getJson("/api/trips/{$trip->id}/review?itinerary_id={$plan->id}&revision=0", $this->as($guest))
+            ->assertOk()
+            ->json('data');
+        $this->assertSame(0, $ok['revision']);
+
+        $plan->forceFill(['edit_revision' => 1])->save();
+        $this->getJson("/api/trips/{$trip->id}/review?itinerary_id={$plan->id}&revision=0", $this->as($guest))
+            ->assertStatus(409);
+    }
+
+    public function test_fix01_another_travellers_itinerary_id_never_selects_their_plan(): void
+    {
+        [$guestA, $tripA] = $this->r04Fixture();
+        [$guestB, $tripB] = $this->r04Fixture();
+        $planA = $this->currentPlan($tripA);
+        $planB = $this->currentPlan($tripB);
+
+        /* B names A's itinerary against B's own trip: compared, not selected. */
+        $refused = $this->getJson(
+            "/api/trips/{$tripB->id}/review?itinerary_id={$planA->id}&revision={$planA->edit_revision}",
+            $this->as($guestB),
+        )->assertStatus(409);
+        $this->assertSame($planB->id, $refused->json('itinerary_id'));
+
+        /* And A's trip stays A's. */
+        $this->getJson("/api/trips/{$tripA->id}/review", $this->as($guestB))->assertNotFound();
+        $this->postJson("/api/trips/{$tripA->id}/review/repeats", ['entry_ids' => [(string) Str::uuid()]], $this->as($guestB))
+            ->assertNotFound();
+    }
+
+    public function test_fix01_a_save_during_evaluation_is_reported_as_stale(): void
+    {
+        [$guest, $trip] = $this->r04Fixture();
+        $plan = $this->currentPlan($trip);
+        $before = (int) $plan->edit_revision;
+
+        $this->app->instance(PlanReviewService::class, new class($this->app->make(ScheduleEvaluator::class)) extends PlanReviewService
+        {
+            public function review(Itinerary $itinerary): array
+            {
+                $result = parent::review($itinerary);
+                /* Another device saves while this check is reading entries. */
+                Itinerary::query()->whereKey($itinerary->id)->increment('edit_revision');
+
+                return $result;
+            }
+        });
+
+        $stale = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->assertStatus(409);
+        $this->assertSame('stale_revision', $stale->json('code'));
+        $this->assertSame($before + 1, $stale->json('revision'));
+    }
+
+    public function test_fix01_stale_repeat_acknowledgement_is_refused_without_writing(): void
+    {
+        [$guest, $trip] = $this->r04Fixture();
+        $plan = $this->currentPlan($trip);
+        $shown = (int) $plan->edit_revision;
+        $repeat = collect($this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->json('data.issues'))
+            ->firstWhere('reason', 'repeat_visit');
+        $ids = array_column($repeat['evidence']['visits'], 'entry_id');
+
+        $acksBefore = $plan->fresh()->repeat_acknowledgements;
+        $plan->increment('edit_revision');
+
+        $this->postJson("/api/trips/{$trip->id}/review/repeats", [
+            'entry_ids' => $ids,
+            'itinerary_id' => $plan->id,
+            'revision' => $shown,
+        ], $this->as($guest))->assertStatus(409);
+        $this->assertSame($acksBefore, $plan->fresh()->repeat_acknowledgements);
+
+        $acked = $this->postJson("/api/trips/{$trip->id}/review/repeats", [
+            'entry_ids' => $ids,
+            'itinerary_id' => $plan->id,
+            'revision' => $shown + 1,
+        ], $this->as($guest))->assertOk()->json('data');
+        $this->assertSame(0, $acked['repeat_issue_count']);
+        $this->assertSame(5, $acked['timing_issue_count']);
+        $this->assertSame($shown + 1, $acked['revision']);
+    }
+
+    public function test_fix01_assessment_performs_no_writes(): void
+    {
+        [$guest, $trip] = $this->r04Fixture();
+        $plan = $this->currentPlan($trip);
+        $snapshot = [
+            ItineraryItem::query()->count(),
+            Itinerary::query()->count(),
+            (int) $plan->edit_revision,
+            $plan->repeat_acknowledgements,
+            DB::table('bookings')->count(),
+        ];
+
+        $writes = [];
+        DB::listen(function ($query) use (&$writes) {
+            if (preg_match('/^\s*(insert|update|delete)\b/i', $query->sql)) {
+                $writes[] = $query->sql;
+            }
+        });
+
+        $this->getJson("/api/trips/{$trip->id}/review?itinerary_id={$plan->id}&revision={$plan->edit_revision}", $this->as($guest))->assertOk();
+        $this->postJson("/api/trips/{$trip->id}/review", [], $this->as($guest))->assertOk();
+        $this->getJson("/api/trips/{$trip->id}/review?itinerary_id={$plan->id}&revision=999", $this->as($guest))->assertStatus(409);
+
+        $writes = array_values(array_filter($writes, fn (string $sql) => ! str_contains($sql, 'guest_sessions') && ! str_contains($sql, 'rate_limit')));
+        $this->assertSame([], $writes);
+        $fresh = $plan->fresh();
+        $this->assertSame($snapshot, [
+            ItineraryItem::query()->count(),
+            Itinerary::query()->count(),
+            (int) $fresh->edit_revision,
+            $fresh->repeat_acknowledgements,
+            DB::table('bookings')->count(),
+        ]);
+    }
+
+    /* ── PR #97 follow-up: FIX02 explicit failure status ─────────────── */
+
+    public function test_fix02_thrown_assessment_returns_failed_status_and_logs_once_safely(): void
+    {
+        [$guest, $trip] = $this->r04Fixture();
+        $plan = $this->currentPlan($trip);
+        $this->bindFailingReview('SELECT secret FROM itinerary_items WHERE title = \'K. Panich\'');
+        Log::spy();
+
+        $response = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->assertOk();
+        $data = $response->json('data');
+
+        $this->assertSame('failed', $data['status']);
+        $this->assertFalse($data['all_clear']);
+        $this->assertTrue($data['retryable']);
+        $this->assertSame([], $data['issues']);
+        $this->assertSame(0, $data['writes']);
+        $this->assertSame($plan->id, $data['itinerary_id']);
+        $this->assertSame((int) $plan->edit_revision, $data['revision']);
+        $this->assertTrue(Str::isUuid($data['error_id']));
+        $this->assertStringNotContainsString('K. Panich', $response->getContent());
+        $this->assertStringNotContainsString('SELECT', $response->getContent());
+
+        Log::shouldHaveReceived('error')->once()->withArgs(function (string $message, array $context) use ($data) {
+            $encoded = json_encode($context);
+
+            return $message === 'plan_review_failed'
+                && $context['error_id'] === $data['error_id']
+                && $context['exception'] === \RuntimeException::class
+                && ! str_contains((string) $encoded, 'K. Panich')
+                && ! str_contains((string) $encoded, 'SELECT');
+        });
+    }
+
+    public function test_fix02_retry_after_failure_returns_the_real_assessment(): void
+    {
+        [$guest, $trip] = $this->r04Fixture();
+        /* Fails the first request only, as a transient outage would. */
+        $this->app->instance(PlanReviewService::class, new class($this->app->make(ScheduleEvaluator::class)) extends PlanReviewService
+        {
+            public int $calls = 0;
+
+            public function review(Itinerary $itinerary): array
+            {
+                if (++$this->calls === 1) {
+                    throw new \RuntimeException('transient');
+                }
+
+                return parent::review($itinerary);
+            }
+        });
+
+        $failed = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->json('data');
+        $this->assertSame('failed', $failed['status']);
+
+        $recovered = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->assertOk()->json('data');
+
+        $this->assertContains($recovered['status'], ['complete', 'partial']);
+        $this->assertSame(5, $recovered['timing_issue_count']);
+        $this->assertSame(1, $recovered['repeat_issue_count']);
+        $this->assertFalse($recovered['all_clear']);
+    }
+
+    public function test_fix02_failed_check_does_not_hide_access_control(): void
+    {
+        [, $trip] = $this->r04Fixture();
+        $stranger = GuestSession::create(['token' => Str::random(40)]);
+        $this->bindFailingReview('boom');
+
+        $this->getJson("/api/trips/{$trip->id}/review", $this->as($stranger))->assertNotFound();
+        $this->getJson("/api/trips/{$trip->id}/review")->assertNotFound();
+    }
+
+    public function test_fix02_no_plan_partial_and_complete_are_distinct(): void
+    {
+        [$guest, $trip] = $this->bangkok(['fri' => [['09:00', '22:00']]]);
+
+        $none = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->assertOk()->json('data');
+        $this->assertSame('no_plan', $none['status']);
+        $this->assertFalse($none['all_clear']);
+        $this->assertFalse($none['retryable']);
+        $this->assertNull($none['itinerary_id']);
+
+        [$guest2, $trip2] = $this->r04Fixture();
+        $partial = $this->getJson("/api/trips/{$trip2->id}/review", $this->as($guest2))->json('data');
+        $this->assertSame($partial['coverage'], $partial['status']);
+        $this->assertNotEmpty($partial['issues']);
+        $this->assertFalse($partial['all_clear']);
+
+        $clean = $this->replaceCurrentPlan($this->currentPlan($trip2), 3);
+        $complete = $this->getJson("/api/trips/{$trip2->id}/review", $this->as($guest2))->json('data');
+        $this->assertSame('complete', $complete['status']);
+        $this->assertTrue($complete['all_clear']);
+        $this->assertSame($clean->id, $complete['itinerary_id']);
+    }
+
+    /* ── PR #97 follow-up: integrated Bangkok regression ─────────────── */
+
+    public function test_bangkok_schedule_warnings_appear_on_the_automatic_get(): void
+    {
+        [$guest, $trip] = $this->r04Fixture();
+        $plan = $this->currentPlan($trip);
+
+        /* The Plan screen's own request: a GET naming what it displays. */
+        $data = $this->getJson(
+            "/api/trips/{$trip->id}/review?itinerary_id={$plan->id}&revision={$plan->edit_revision}",
+            $this->as($guest),
+        )->assertOk()->json('data');
+
+        $this->assertSame(5, $data['timing_issue_count']);
+        $this->assertSame(1, $data['repeat_issue_count']);
+        $this->assertSame('5 timing conflicts and 1 repeat to review', $data['summary']);
+        $this->assertFalse($data['all_clear']);
+
+        $titles = collect($data['issues'])->where('reason', '!=', 'repeat_visit')->pluck('title')->sort()->values()->all();
+        $this->assertSame([
+            'Bangkok City Pillar Shrine',
+            'K. Panich',
+            'Museum Siam',
+            'National Museum Bangkok',
+            'Temple of the Emerald Buddha',
+        ], $titles);
+
+        /* Destination time, not UTC: each issue date is the Bangkok calendar day. */
+        $this->assertEqualsCanonicalizing(['2026-12-25', '2026-12-26'], collect($data['issues'])->pluck('date')->unique()->values()->all());
+
+        /* Day count labels still come from the visible items. */
+        $days = $this->getJson("/api/trips/{$trip->id}", $this->as($guest))->json('data.itinerary.days');
+        foreach ($days as $day) {
+            $this->assertStringNotContainsString('3 experiences planned', (string) $day['summary']);
+        }
+    }
+
+    private function as(GuestSession $guest): array
+    {
+        return ['X-Guest-Token' => $guest->token];
+    }
+
+    private function currentPlan(Trip $trip): Itinerary
+    {
+        return Itinerary::query()->where('trip_id', $trip->id)->where('is_current', true)->firstOrFail();
+    }
+
+    /** A replan accepted elsewhere: a new current itinerary at a chosen revision, no entries. */
+    private function replaceCurrentPlan(Itinerary $old, int $revision): Itinerary
+    {
+        $old->forceFill(['is_current' => false])->save();
+        $copy = $old->replicate(['id']);
+        $copy->forceFill([
+            'version' => (int) $old->version + 1,
+            'is_current' => true,
+            'edit_revision' => $revision,
+            'repeat_acknowledgements' => [],
+        ])->save();
+
+        return $copy;
+    }
+
+    private function bindFailingReview(string $message): void
+    {
+        $this->app->instance(PlanReviewService::class, new class($this->app->make(ScheduleEvaluator::class), $message) extends PlanReviewService
+        {
+            public function __construct(ScheduleEvaluator $schedule, private string $failure)
+            {
+                parent::__construct($schedule);
+            }
+
+            public function review(Itinerary $itinerary): array
+            {
+                throw new \RuntimeException($this->failure);
+            }
+        });
     }
 
     /**
