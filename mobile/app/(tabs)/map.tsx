@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { AccessibilityInfo, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AccessibilityInfo, Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { useDiscovery } from '../../src/api/hooks';
@@ -91,7 +91,25 @@ export default function MapScreen() {
     [centre, markers, colors.background.base, colors.text.primary],
   );
 
+  /* A modal presented while another dismisses is dropped on iOS, so a venue
+     picked from "Places here" opens once that sheet has gone. */
+  const pendingOpen = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (pendingOpen.current) clearTimeout(pendingOpen.current);
+  }, []);
+
   const openCard = (card: ExperienceCard) => {
+    if (pendingOpen.current) clearTimeout(pendingOpen.current);
+
+    if (cluster && Platform.OS === 'ios') {
+      setCluster(null);
+      pendingOpen.current = setTimeout(() => {
+        pendingOpen.current = null;
+        setSelected(card);
+      }, 450);
+      return;
+    }
+
     setCluster(null);
     setSelected(card);
   };

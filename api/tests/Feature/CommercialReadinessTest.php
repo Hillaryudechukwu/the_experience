@@ -415,12 +415,9 @@ class CommercialReadinessTest extends TestCase
         $this->assertEqualsCanonicalizing([$mapped->id, $unmapped->id], $map);
     }
 
-    public function test_postgresql_candidates_keep_the_nearest_venues_before_the_limit(): void
+    /** Production runs MariaDB, so the portable ordering must hold there as well as on PostgreSQL. */
+    public function test_candidates_keep_the_nearest_venues_before_the_limit(): void
     {
-        if (DB::getDriverName() !== 'pgsql') {
-            $this->markTestSkipped('Nearest-first candidate order is the PostgreSQL earthdistance path.');
-        }
-
         $destination = $this->destination([
             'name' => 'Bangkok',
             'timezone' => 'Asia/Bangkok',
@@ -429,11 +426,14 @@ class CommercialReadinessTest extends TestCase
         ]);
         $guest = GuestSession::create(['token' => Str::random(40)]);
         $actor = new Actor(guestSessionId: $guest->id);
-        $near = $this->experience($destination, ['slug' => 'near', 'title' => 'Near Hall', 'lat' => 13.7563, 'lng' => 100.5018]);
-        $mid = $this->experience($destination, ['slug' => 'mid', 'title' => 'Mid Hall', 'lat' => 13.7663, 'lng' => 100.5018]);
-        $far = $this->experience($destination, ['slug' => 'far', 'title' => 'Far Hall', 'lat' => 13.7963, 'lng' => 100.5018]);
+        /* Created farthest first, so table order is the wrong answer and only
+           a real distance sort can return the nearest two. */
         $unmapped = $this->experience($destination, ['slug' => 'unmapped-near', 'title' => 'Unmapped Hall']);
         $unmapped->update(['place_id' => null]);
+        $far = $this->experience($destination, ['slug' => 'far', 'title' => 'Far Hall', 'lat' => 13.7963, 'lng' => 100.5018]);
+        $east = $this->experience($destination, ['slug' => 'east', 'title' => 'East Hall', 'lat' => 13.7563, 'lng' => 100.5418]);
+        $mid = $this->experience($destination, ['slug' => 'mid', 'title' => 'Mid Hall', 'lat' => 13.7663, 'lng' => 100.5018]);
+        $near = $this->experience($destination, ['slug' => 'near', 'title' => 'Near Hall', 'lat' => 13.7563, 'lng' => 100.5018]);
 
         $context = app(ContextEngine::class)->build($actor, [
             'destination_id' => $destination->id,
@@ -451,6 +451,7 @@ class CommercialReadinessTest extends TestCase
 
         $this->assertSame([$near->id, $mid->id], $ids);
         $this->assertNotContains($far->id, $ids);
+        $this->assertNotContains($east->id, $ids);
         $this->assertNotContains($unmapped->id, $ids);
     }
 

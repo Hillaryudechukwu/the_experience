@@ -43,18 +43,38 @@ class GeospatialRepository
 
     public function orderByDistance(Builder $query, string $table, GeoPoint $point, bool $nullsLast = false): Builder
     {
-        if (DB::getDriverName() !== 'pgsql') {
-            return $query;
-        }
-
         if ($nullsLast) {
             $query->orderByRaw("case when {$table}.id is null then 1 else 0 end");
+        }
+
+        if (DB::getDriverName() !== 'pgsql') {
+            return $this->orderByDistancePortable($query, $table, $point);
         }
 
         return $query->orderByRaw(
             "earth_distance(ll_to_earth(?, ?), ll_to_earth({$table}.lat::float8, {$table}.lng::float8)) asc",
             [$point->lat, $point->lng],
         );
+    }
+
+    /**
+     * Nearest-first without earthdistance, for MariaDB in production.
+     *
+     * An equirectangular squared distance: longitude is scaled by cos(lat) at
+     * the query point, which keeps the order right at city radii. Rows with no
+     * coordinates sort after every located row. Plain arithmetic, so it runs
+     * the same on MariaDB, MySQL and SQLite.
+     */
+    private function orderByDistancePortable(Builder $query, string $table, GeoPoint $point): Builder
+    {
+        $scale = max(0.01, cos(deg2rad($point->lat)));
+
+        return $query
+            ->orderByRaw("case when {$table}.lat is null or {$table}.lng is null then 1 else 0 end")
+            ->orderByRaw(
+                "(({$table}.lat - ?) * ({$table}.lat - ?)) + ((({$table}.lng - ?) * ?) * (({$table}.lng - ?) * ?)) asc",
+                [$point->lat, $point->lat, $point->lng, $scale, $point->lng, $scale],
+            );
     }
 
     /** Bounding box fallback for non-PostgreSQL drivers (used by some tests). */
