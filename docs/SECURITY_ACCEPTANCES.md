@@ -8,9 +8,10 @@
   compatible upstream patch is published
 - **Scope:** production dependency graph in `mobile/package-lock.json`
 
-As of 10 December 2026 the production graph resolves to five upstream advisories
-(1 high, 4 moderate): two through Expo Router and, since 10 December, three in
-`css-what` through `react-native-svg`. No critical advisory is accepted.
+As of 23 December 2026 the production graph resolves to six upstream advisories
+(2 high, 4 moderate): two through Expo Router, three in `css-what` through
+`react-native-svg` (since 10 December), and, since 23 December, one in `plist`
+through the Expo config plugins' Xcode project editor. No critical advisory is accepted.
 `GHSA-vfj7-8cjw-p6xm` (`braces`), accepted on 23 October, is no longer reported
 against the locked `braces@3.0.3` and has left the baseline. `GHSA-86w9-cpqp-85rv`
 (`node-forge`) left the baseline on 1 November 2026, when a compatible patched
@@ -41,6 +42,7 @@ accepted. The baseline is:
 | `GHSA-4x64-245j-54h4` | moderate | `react-native-svg` → `css-select@5` → `css-what@6.2.2` | Temporarily accepted (added 10 December 2026). Raw CSS delimiters re-emitted from selectors. css-what is only used by react-native-svg's CSS parser (`SvgCss` / `SvgCssUri`), which the app never imports, and the app renders no untrusted SVG. |
 | `GHSA-2xp8-p559-r942` | moderate | `react-native-svg` → `css-select@5` → `css-what@6.2.2` | Temporarily accepted (added 10 December 2026). Stack overflow on deeply nested selectors; same unused parser path as above. |
 | `GHSA-9j36-46c5-8qff` | moderate | `react-native-svg` → `css-select@5` → `css-what@6.2.2` | Temporarily accepted (added 10 December 2026). Stack exhaustion when serialising nested selector ASTs; same unused parser path. The fix is css-what 8.1.0, which is ESM-only and outside the `css-what@^6` range that `css-select@5` requires with `require()`, so an override is not safe; revisit when react-native-svg moves to `css-select@7`. |
+| `GHSA-rwwr-mcmf-whxp` | high | `expo-splash-screen` → `@expo/config-plugins` → `xcode@4` → `simple-plist@1.3.1` → `plist@3.1.1` | Temporarily accepted (added 23 December 2026). Uncontrolled recursion when parsing a crafted property list. plist runs only during `expo prebuild` / EAS build, when the config plugins edit the generated Xcode project and `Info.plist` from files in this repository; it is not bundled into the app and parses no traveller or network input, so the worst case is a failed build on a tampered checkout. The fix is plist 5.0.1, which is ESM-only, while `simple-plist` loads it with `require()`, so an override could break iOS prebuild. Revisit with Expo SDK 58 or when `xcode` / `simple-plist` move to a fixed plist; if an override is tried first, prove an iOS prebuild and EAS build with it before removing this entry. |
 
 Controls and evidence:
 
@@ -48,7 +50,7 @@ Controls and evidence:
 - Expo, Expo Router, Location, Notifications and Metro runtime are on the
   latest compatible SDK 57 patch set (`npx expo install --check`).
 - `npm run audit:production` fails CI on any critical or any advisory outside
-  this exact five-advisory baseline. It also reports when an accepted advisory
+  this exact six-advisory baseline. It also reports when an accepted advisory
   disappears so the baseline can be reduced.
 - `npm audit fix --force` is prohibited for this acceptance: its proposed
   versions cross the supported Expo/React Native compatibility boundary.
