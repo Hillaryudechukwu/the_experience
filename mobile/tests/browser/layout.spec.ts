@@ -267,11 +267,43 @@ test.describe('tab screens keep equal side gutters', () => {
  *
  * The gutters no longer reserve a column for it. On a scrolling tab it stays
  * hidden at the top of the page, where it would sit on the Home chips, and
- * comes out once the traveller scrolls; the map has no scroll and keeps it,
- * so there it must not cover anything.
+ * comes out once the traveller scrolls; the map has no page scroll and keeps
+ * it, so there it must not cover anything.
+ *
+ * Map rows stay mounted while the list clips overflow, so a later venue can
+ * keep a layout box under Ask without being visible or tappable. Measure the
+ * clipped box, which is the part a tap can actually reach.
  */
 async function controlsUnderAsk(page: Page) {
   return page.evaluate(() => {
+    const visibleBox = (el: Element) => {
+      const raw = el.getBoundingClientRect();
+      let left = raw.left;
+      let right = raw.right;
+      let top = raw.top;
+      let bottom = raw.bottom;
+
+      for (let node = el.parentElement; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        const clipsX = /(auto|scroll|hidden|clip)/.test(style.overflowX);
+        const clipsY = /(auto|scroll|hidden|clip)/.test(style.overflowY);
+        if (!clipsX && !clipsY) continue;
+
+        const clip = node.getBoundingClientRect();
+        if (clipsX) {
+          left = Math.max(left, clip.left);
+          right = Math.min(right, clip.right);
+        }
+        if (clipsY) {
+          top = Math.max(top, clip.top);
+          bottom = Math.min(bottom, clip.bottom);
+        }
+        if (right - left <= 0 || bottom - top <= 0) return null;
+      }
+
+      return { left, right, top, bottom };
+    };
+
     const ask = [...document.querySelectorAll('[role="button"]')].find((el) =>
       (el.getAttribute('aria-label') ?? '').includes('Guide'),
     );
@@ -283,8 +315,8 @@ async function controlsUnderAsk(page: Page) {
     return [...document.querySelectorAll('button,[role="button"],[role="tab"],a[href]')]
       .filter((el) => el !== ask && !ask.contains(el) && !el.contains(ask))
       .filter((el) => {
-        const box = el.getBoundingClientRect();
-        if (box.width <= 0 || box.height <= 0) return false;
+        const box = visibleBox(el);
+        if (!box) return false;
         return !(
           askBox.right <= box.left ||
           askBox.left >= box.right ||

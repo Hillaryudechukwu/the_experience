@@ -176,10 +176,28 @@ class PlanReviewService
         $allClear = $issues === [] && ! $incomplete;
         $coverage = $incomplete ? 'partial' : 'complete';
 
+        $timingIssues = array_values(array_filter(
+            $issues,
+            fn (array $issue) => ($issue['reason'] ?? '') !== 'repeat_visit',
+        ));
+        $repeatIssues = array_values(array_filter(
+            $issues,
+            fn (array $issue) => ($issue['reason'] ?? '') === 'repeat_visit',
+        ));
+        $affected = [];
+        foreach ($issues as $issue) {
+            $affected[(string) $issue['entry_id']] = true;
+            foreach ($issue['evidence']['visits'] ?? [] as $visit) {
+                if (isset($visit['entry_id'])) {
+                    $affected[(string) $visit['entry_id']] = true;
+                }
+            }
+        }
+
         $summary = match (true) {
             $allClear => 'No conflicts found on the latest saved plan.',
             $issues === [] && $incomplete => 'Checked with incomplete opening-hours coverage. Some stops could not be verified.',
-            default => sprintf('%d issue%s found on the latest saved plan.', count($issues), count($issues) === 1 ? '' : 's'),
+            default => $this->issueSummary(count($timingIssues), count($repeatIssues), $incomplete),
         };
 
         return [
@@ -191,7 +209,33 @@ class PlanReviewService
             'all_clear' => $allClear,
             'entries_checked' => $checked,
             'revision' => (int) ($itinerary->edit_revision ?? 0),
+            'itinerary_id' => $itinerary->id,
+            'timing_issue_count' => count($timingIssues),
+            'repeat_issue_count' => count($repeatIssues),
+            'affected_visit_count' => count($affected),
+            'writes' => 0,
         ];
+    }
+
+    private function issueSummary(int $timing, int $repeats, bool $incomplete): string
+    {
+        $parts = [];
+        if ($timing > 0) {
+            $parts[] = sprintf('%d timing conflict%s', $timing, $timing === 1 ? '' : 's');
+        }
+        if ($repeats > 0) {
+            $parts[] = sprintf('%d repeat%s to review', $repeats, $repeats === 1 ? '' : 's');
+        }
+
+        $text = $parts === []
+            ? 'Issues found on the latest saved plan.'
+            : implode(' and ', $parts);
+
+        if ($incomplete && $parts !== []) {
+            return $text.'. Some stops could not be verified.';
+        }
+
+        return $text;
     }
 
     /**

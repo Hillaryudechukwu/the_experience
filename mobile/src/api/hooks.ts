@@ -28,6 +28,18 @@ import type {
   Trip,
 } from './types';
 import { discoveryPayload, useSession } from '../store/session';
+import {
+  MismatchBudget,
+  PlanIdentityMismatch,
+  PlanScopeChanged,
+  isStaleRevision,
+  planIdentity,
+  reviewMatches,
+  sameIdentity,
+  type PlanCheckResult,
+  type PlanIdentity,
+  type PlanReview,
+} from './planCheck';
 
 /** Stable per-intent key so a retried tap cannot create a second booking. */
 export function newIdempotencyKey(): string {
@@ -49,6 +61,8 @@ export const keys = {
   dna: () => ['dna'] as const,
   journey: (id: string) => ['journey', id] as const,
   trip: (id: string) => ['trip', id] as const,
+  planCheck: (tripId: string, itineraryId: string, revision: number) =>
+    ['plan-check', entitlementScope, tripId, itineraryId, revision] as const,
   experience: (id: string) => ['experience', id] as const,
   saved: () => ['saved'] as const,
   passport: () => ['passport'] as const,
@@ -885,7 +899,9 @@ export function useAddTripItem() {
   return useMutation({
     mutationFn: ({ tripId, ...body }: AddTripItemInput) =>
       wrapped(http.post<{ data: PlannedItem }>(`/trips/${tripId}/items`, body)),
-    onSuccess: (_data, body) => {
+    onSettled: (_data, _error, body) => {
+      /* A lost 201 still wrote the stop. Refresh even when the client saw a
+         network failure, otherwise Plan keeps the pre-add cache. */
       void client.invalidateQueries({ queryKey: keys.trip(body.tripId) });
       void client.invalidateQueries({ queryKey: ['schedule-preview', body.tripId] });
     },
@@ -1001,54 +1017,182 @@ export function useRestoreTripItem() {
   });
 }
 
-export type PlanReviewIssue = {
-  entry_id: string;
-  experience_id: string | null;
-  title: string;
-  date: string;
-  reason: string;
-  severity: string;
-  message: string;
-  evidence: Record<string, unknown> | null;
-  acknowledge_required: boolean;
-  alternatives: { action: string; label: string }[];
-};
+export type { PlanReview, PlanReviewIssue, PlanReviewStatus, PlanIdentity, PlanCheckResult } from './planCheck';
 
-export type PlanReview = {
-  checked_at: string;
-  coverage: 'complete' | 'partial';
-  issues: PlanReviewIssue[];
-  summary: string;
-  all_clear: boolean;
-  entries_checked?: number;
-  unverified?: { entry_id: string; title: string; reason: string }[];
-  revision?: number;
-};
+const planMismatchBudget = new MismatchBudget();
+
+/** The account scope a request is made under; see bumpEntitlementScope. */
+export function currentPlanScope(): number {
+  return entitlementScope;
+}
+
+function reviewPath(tripId: string, identity: PlanIdentity | null): string {
+  if (!identity) return `/trips/${tripId}/review`;
+  const params = new URLSearchParams({ itinerary_id: identity.itineraryId, revision: String(identity.revision) });
+
+  return `/trips/${tripId}/review?${params}`;
+}
+
+/** One request; a 409 stale_revision is an answer ("not this plan"), not a failure. */
+async function requestReview(
+  run: () => Promise<PlanReview>,
+): Promise<{ review: PlanReview } | { stale: true }> {
+  try {
+    return { review: await run() };
+  } catch (cause) {
+    if (isStaleRevision(cause)) return { stale: true };
+    throw cause;
+  }
+}
 
 /**
  * The server's check of the saved plan. A mutation, because the traveller asks
  * for it ("Should I change anything?") — it is POST and never runs by itself.
- * `usePlanReview(tripId)` binds the trip id like useReplan does.
+ * `usePlanReview(tripId)` binds the trip id like useReplan does. The caller
+ * passes the identity it displays; an answer for any other schedule throws
+ * PlanIdentityMismatch and refreshes the trip instead of being shown.
  */
 export function usePlanReview(tripId: string | null) {
   const client = useQueryClient();
 
   return useMutation({
-    mutationFn: () => wrapped(http.post<{ data: PlanReview }>(`/trips/${tripId}/review`, {})),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
+    mutationFn: async (identity: PlanIdentity | null): Promise<PlanCheckResult> => {
+      if (!identity) throw new PlanIdentityMismatch(true);
+      const outcome = await requestReview(() =>
+        wrapped(
+          http.post<{ data: PlanReview }>(`/trips/${tripId}/review`, {
+            itinerary_id: identity.itineraryId,
+            revision: identity.revision,
+          }),
+        ),
+      );
+      if (identity.scope !== entitlementScope) throw new PlanScopeChanged();
+      if ('stale' in outcome || !reviewMatches(outcome.review, identity)) {
+        void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
+        throw new PlanIdentityMismatch(false);
+      }
+
+      return { review: outcome.review, identity };
+    },
+    onSuccess: (result) => {
+      /* The manual answer is the freshest for this identity: share it rather
+         than invalidate, which would only ask the same question again. */
+      client.setQueryData(
+        keys.planCheck(result.identity.tripId, result.identity.itineraryId, result.identity.revision),
+        result,
+      );
     },
   });
 }
 
+/**
+ * Read-only plan assessment for the Plan screen.
+ *
+ * Keyed by account scope, trip, itinerary and revision, and also verified: the
+ * request names the schedule on screen and the answer must name it back. On a
+ * mismatch the trip is re-read once. If the fresh read shows a different
+ * schedule, the key changes and that query is the recheck; if it shows the
+ * same one, the check is asked once more and then stops, offering a manual
+ * refresh rather than looping.
+ */
+export function usePlanCheck(
+  tripId: string | null,
+  itineraryId: string | null,
+  revision: number | undefined,
+) {
+  const client = useQueryClient();
+  const scope = entitlementScope;
+  const identity = planIdentity(scope, tripId, itineraryId, revision);
+
+  return useQuery({
+    enabled: identity !== null,
+    queryKey: keys.planCheck(tripId ?? '', itineraryId ?? '', revision ?? -1),
+    queryFn: async (): Promise<PlanCheckResult> => {
+      const expected = identity!;
+      const ask = () => requestReview(() => wrapped(http.get<{ data: PlanReview }>(reviewPath(expected.tripId, expected))));
+      const settled = (outcome: Awaited<ReturnType<typeof ask>>): PlanCheckResult | null => {
+        if (expected.scope !== entitlementScope) throw new PlanScopeChanged();
+        if ('stale' in outcome) return null;
+        /* A failed check names its plan too, but it carries no advice; it is
+           still verified so a failure for an old plan is not shown either. */
+        if (!reviewMatches(outcome.review, expected)) return null;
+        planMismatchBudget.settle(expected);
+
+        return { review: outcome.review, identity: expected };
+      };
+
+      const first = settled(await ask());
+      if (first) return first;
+
+      if (!planMismatchBudget.take(expected)) throw new PlanIdentityMismatch(true);
+      await client.refetchQueries({ queryKey: keys.trip(expected.tripId), exact: true });
+      if (expected.scope !== entitlementScope) throw new PlanScopeChanged();
+
+      const fresh = client.getQueryData<Trip>(keys.trip(expected.tripId));
+      const freshIdentity = planIdentity(scope, expected.tripId, fresh?.itinerary?.id, fresh?.itinerary?.edit_revision);
+      if (!sameIdentity(freshIdentity, expected)) throw new PlanIdentityMismatch(false);
+
+      const second = settled(await ask());
+      if (second) return second;
+
+      throw new PlanIdentityMismatch(true);
+    },
+    /* Mismatches are handled above, a changed account is never retried, and
+       a 4xx is an answer. One retry for a dropped connection, as elsewhere. */
+    retry: (failureCount, error) =>
+      !(error instanceof PlanIdentityMismatch) &&
+      !(error instanceof PlanScopeChanged) &&
+      !(error instanceof ApiError && error.status >= 400 && error.status < 500) &&
+      failureCount < 1,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** The traveller asked to refresh after a repeated mismatch: re-read the trip, then check once more. */
+export function useRefreshPlanCheck() {
+  const client = useQueryClient();
+
+  return async (identity: PlanIdentity | null, tripId: string | null) => {
+    if (identity) planMismatchBudget.reset(identity);
+    if (!tripId) return;
+    await client.refetchQueries({ queryKey: keys.trip(tripId), exact: true });
+    await client.invalidateQueries({ queryKey: ['plan-check', entitlementScope, tripId] });
+  };
+}
+
+/**
+ * "Keep all visits". Sends the identity the advice was for, so the server
+ * refuses to approve repeats on a plan the traveller has not seen.
+ */
 export function useAcknowledgeRepeats(tripId: string | null) {
   const client = useQueryClient();
 
   return useMutation({
-    mutationFn: (entryIds: string[]) =>
-      wrapped(http.post<{ data: PlanReview }>(`/trips/${tripId}/review/repeats`, { entry_ids: entryIds })),
-    onSuccess: () => {
+    mutationFn: async ({ entryIds, identity }: { entryIds: string[]; identity: PlanIdentity }): Promise<PlanCheckResult> => {
+      const outcome = await requestReview(() =>
+        wrapped(
+          http.post<{ data: PlanReview }>(`/trips/${tripId}/review/repeats`, {
+            entry_ids: entryIds,
+            itinerary_id: identity.itineraryId,
+            revision: identity.revision,
+          }),
+        ),
+      );
+      if (identity.scope !== entitlementScope) throw new PlanScopeChanged();
+      if ('stale' in outcome || !reviewMatches(outcome.review, identity)) throw new PlanIdentityMismatch(false);
+
+      return { review: outcome.review, identity };
+    },
+    onSuccess: (result) => {
+      client.setQueryData(
+        keys.planCheck(result.identity.tripId, result.identity.itineraryId, result.identity.revision),
+        result,
+      );
+    },
+    onError: () => {
       void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
+      void client.invalidateQueries({ queryKey: ['plan-check'] });
     },
   });
 }

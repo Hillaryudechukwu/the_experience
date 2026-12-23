@@ -46,6 +46,11 @@ class RecommendationService
     {
         $started = microtime(true);
 
+        /* Kids, Hidden gems and a category on this request are hard filters.
+           Categories remembered from the assistant are softer: if they empty
+           the answer, drop them and say so rather than leaving Now blank. */
+        $explicitCategories = ! empty($input['categories']);
+
         $input = $this->liveIntents->mergeInto($actor, $input);
         $context = $this->contextEngine->build($actor, $input);
         $candidates = $this->candidates->build($context, $input);
@@ -60,10 +65,7 @@ class RecommendationService
             }
         }
 
-        /* Category preferences are softer than price or time: if they are what
-           made the answer empty, drop them and say so rather than returning
-           nothing at all. */
-        if ($candidates === [] && ! empty($input['categories'])) {
+        if ($candidates === [] && ! $explicitCategories && ! empty($input['categories'])) {
             $candidates = $this->candidates->build($context, array_diff_key($input, array_flip(['categories', 'radius_metres'])));
             if ($candidates !== []) {
                 $relaxed[] = 'categories';

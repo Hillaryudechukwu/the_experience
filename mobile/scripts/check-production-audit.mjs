@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
 
 /*
- * The production dependency graph has five unresolved upstream advisories
- * (two through Expo Router, three through react-native-svg). They are
+ * The production dependency graph has six unresolved upstream advisories
+ * (two through Expo Router, three through react-native-svg, one through the
+ * Expo config plugins' Xcode project editor). They are
  * accepted until the review date recorded in docs/SECURITY_ACCEPTANCES.md.
  * Pinning the exact advisory URLs makes this a baseline, not an instruction
  * to ignore every future high finding.
@@ -19,6 +20,9 @@ const accepted = new Set([
   'https://github.com/advisories/GHSA-4x64-245j-54h4',
   'https://github.com/advisories/GHSA-2xp8-p559-r942',
   'https://github.com/advisories/GHSA-9j36-46c5-8qff',
+  // plist, through expo-splash-screen → @expo/config-plugins → xcode → simple-plist
+  // (accepted 23 December 2026). Build-time only: it never ships in the app.
+  'https://github.com/advisories/GHSA-rwwr-mcmf-whxp',
 ]);
 
 const audit = spawnSync('npm', ['audit', '--omit=dev', '--json'], {

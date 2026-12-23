@@ -696,6 +696,8 @@ class GapFixAcceptanceTest extends TestCase
         $saturdayDay = collect($second)->firstWhere('date', $saturday->toDateString());
         $this->assertSame(3, (int) $fridayDay['stop_count']);
         $this->assertSame(count($fridayDay['items']), (int) $fridayDay['stop_count']);
+        $this->assertSame($fridayDay['count_label'] ?? null, '3 stops');
+        $this->assertDoesNotMatchRegularExpression('/\b4 experiences planned\b/', (string) ($fridayDay['summary'] ?? ''));
         $this->assertSame(1, (int) $saturdayDay['stop_count']);
         $this->assertSame($added['id'], $saturdayDay['items'][0]['id']);
         $this->assertNotNull($saturdayDay['items'][0]['experience']['lat']);

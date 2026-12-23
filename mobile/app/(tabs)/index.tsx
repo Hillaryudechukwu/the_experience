@@ -29,7 +29,7 @@ import {
   Skeleton,
   T,
 } from '../../src/components/primitives';
-import { clock, conditionLabel, isoDate, stayRangeLabel, timeOfDayGreeting, windowLabel } from '../../src/lib/format';
+import { clock, conditionLabel, destinationHour, isoDate, stayRangeLabel, timeOfDayGreeting, windowLabel } from '../../src/lib/format';
 import { usePlanForDates } from '../../src/lib/usePlanForDates';
 import { discoveryPayload, useSession } from '../../src/store/session';
 import { radius, space, useTheme } from '../../src/theme';
@@ -267,7 +267,8 @@ export default function Discover() {
     );
   }
 
-  const greeting = `${timeOfDayGreeting(context ? new Date(context.local_time) : undefined)}${
+  const greetingInstant = context?.local_time ?? new Date();
+  const greeting = `${timeOfDayGreeting(greetingInstant, tz)}${
     profile?.display_name ? `, ${profile.display_name.split(' ')[0]}` : ''
   }`;
 
@@ -879,14 +880,8 @@ function dateStamp(iso: string, timeZone?: string): string {
 
 /** "afternoon", "morning", "evening" — what the picks are actually for. */
 function partOfDay(iso: string | undefined, timeZone?: string): string {
-  const hour = Number(
-    new Date(iso ?? Date.now()).toLocaleString('en-GB', {
-      hour: '2-digit',
-      hour12: false,
-      ...(timeZone ? { timeZone } : {}),
-    }),
-  );
-
+  const hour = destinationHour(iso ?? Date.now(), timeZone);
+  if (hour === null) return 'day';
   if (hour < 12) return 'morning';
   if (hour < 18) return 'afternoon';
 

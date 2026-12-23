@@ -1,5 +1,5 @@
-import React from 'react';
-import { Modal, Pressable, ScrollView, View } from 'react-native';
+import React, { useEffect } from 'react';
+import { Modal, Platform, Pressable, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { selectShouldHideContent, useAppLock } from '../store/appLock';
@@ -34,6 +34,18 @@ export function Sheet({
      switcher. The caller's `visible` is untouched: the sheet comes back once
      the traveller unlocks. */
   const hiddenByLock = useAppLock(selectShouldHideContent);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !visible || hiddenByLock) return;
+
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+
+    window.addEventListener('keydown', onKey);
+
+    return () => window.removeEventListener('keydown', onKey);
+  }, [visible, hiddenByLock, onClose]);
 
   return (
     <Modal visible={visible && !hiddenByLock} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>

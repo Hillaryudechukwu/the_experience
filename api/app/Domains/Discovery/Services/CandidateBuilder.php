@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domains\Discovery\Services;
 
+use App\Domains\Destinations\Models\Destination;
 use App\Domains\Experiences\Models\Experience;
 use App\Domains\ExternalSources\Contracts\RoutingProvider;
 use App\Domains\Places\Services\GeospatialRepository;
@@ -32,6 +33,7 @@ class CandidateBuilder
     {
         $limit = (int) ($options['limit'] ?? config('experience.scoring.max_candidates', 400));
         $radius = (int) ($options['radius_metres'] ?? 12000);
+        $destinationId = $this->destinationId($context, $options);
 
         $query = Experience::query()
             /* place.neighbourhood because the presenter reads its name for
@@ -39,8 +41,8 @@ class CandidateBuilder
             ->with(['place.neighbourhood', 'categories'])
             ->where('experiences.status', 'published');
 
-        if (! empty($options['destination_id'])) {
-            $query->where('experiences.destination_id', $options['destination_id']);
+        if ($destinationId !== null) {
+            $query->where('experiences.destination_id', $destinationId);
         }
 
         if (! empty($options['categories'])) {
@@ -89,11 +91,34 @@ class CandidateBuilder
             });
         }
 
-        /* Geo filter runs against the joined canonical place. */
+        /* Geo filter runs against the canonical place. Unmapped venues have
+           no coordinates, so they cannot satisfy a radius. They stay in a
+           city-wide browse, or when the map asks for them, and only for the
+           resolved city. A slug-only or nearby request must not pick up
+           unmapped venues from another destination. */
         if ($context->location !== null) {
-            $query->join('places', 'places.id', '=', 'experiences.place_id')
-                ->select('experiences.*');
-            $this->geo->withinRadius($query, 'places', $context->location, $radius);
+            $includeUnmapped = $this->includeUnmapped($context, $options, $destinationId);
+
+            /* leftJoin keeps unmapped rows available and lets PostgreSQL order
+               the outer query by distance. whereHas would hide that order
+               inside EXISTS, so LIMIT could drop the nearest venues. */
+            $query->leftJoin('places', 'places.id', '=', 'experiences.place_id')
+                ->select('experiences.*')
+                ->where(function ($outer) use ($context, $radius, $includeUnmapped, $destinationId) {
+                    $outer->where(function ($mapped) use ($context, $radius) {
+                        $mapped->whereNotNull('places.id');
+                        $this->geo->constrainToRadius($mapped, 'places', $context->location, $radius);
+                    });
+
+                    if ($includeUnmapped) {
+                        $outer->orWhere(function ($unmapped) use ($destinationId) {
+                            $unmapped->whereNull('experiences.place_id')
+                                ->where('experiences.destination_id', $destinationId);
+                        });
+                    }
+                });
+
+            $this->geo->orderByDistance($query, 'places', $context->location, true);
         }
 
         /* Hard filters (spec s6, config-driven). */
@@ -196,5 +221,42 @@ class CandidateBuilder
     public function point(Experience $experience): ?GeoPoint
     {
         return $experience->place?->point();
+    }
+
+    /** @param  array<string, mixed>  $options */
+    private function destinationId(ScoringContext $context, array $options): ?string
+    {
+        if (! empty($options['destination_id'])) {
+            return (string) $options['destination_id'];
+        }
+
+        if (! empty($options['destination'])) {
+            $id = Destination::query()->where('slug', $options['destination'])->value('id');
+
+            return $id === null ? null : (string) $id;
+        }
+
+        return $context->journey?->destination_id;
+    }
+
+    /** @param  array<string, mixed>  $options */
+    private function includeUnmapped(ScoringContext $context, array $options, ?string $destinationId): bool
+    {
+        if ($destinationId === null) {
+            return false;
+        }
+
+        if (filter_var($options['include_unmapped'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            return true;
+        }
+
+        $surface = (string) ($options['surface'] ?? $context->surface);
+
+        if ($surface === 'search') {
+            return true;
+        }
+
+        return in_array($surface, ['now', 'mood', 'time_boxed', 'surprise_me'], true)
+            && $context->locationPrecision === 'city';
     }
 }

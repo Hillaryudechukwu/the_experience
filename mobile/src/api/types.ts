@@ -173,7 +173,7 @@ export type DiscoveryResponse = {
   /** The mood and window actually applied, including one remembered from earlier today. */
   active_intent?: { mood: string | null; window_minutes: number | null };
   notice: string | null;
-  interpreted?: { understood_as: string[]; filters: Record<string, unknown> };
+  interpreted?: { understood_as: string[]; filters: Record<string, unknown>; query?: string };
 };
 
 export type DateNightRole = 'opener' | 'dinner' | 'nightcap';
@@ -449,7 +449,16 @@ export type Itinerary = {
   generated_at: string;
   engine_version: string;
   objective_value: number;
-  days: { id: string; date: string; summary: string | null; items: ItineraryItem[] }[];
+  days: {
+    id: string;
+    date: string;
+    summary: string | null;
+    stop_count?: number;
+    experience_count?: number;
+    anchor_count?: number;
+    count_label?: string | null;
+    items: ItineraryItem[];
+  }[];
 };
 
 export type Trip = { id: string; title: string; status: string; journey_id: string; itinerary: Itinerary | null };

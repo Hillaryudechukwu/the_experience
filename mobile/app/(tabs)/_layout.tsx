@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Animated, Easing, Platform, Pressable, View, type ColorValue } from 'react-native';
+import { Animated, Easing, Platform, Pressable, View, useWindowDimensions, type ColorValue } from 'react-native';
 import { Redirect, Tabs, usePathname, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -43,6 +43,10 @@ export default function TabsLayout() {
   const router = useRouter();
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  /* Five labelled tabs need about 64px each. Below 300px, as at 200% zoom of a
+     390px phone, the words collapse to "Ho..." while the accessible name stays. */
+  const compactTabs = width < 300;
   const { data: entitlement, isLoading, isFetching } = useEntitlement();
 
   /* A deep link to Plan must not open the paid product while the server says
@@ -89,14 +93,16 @@ export default function TabsLayout() {
           <View style={{ height: ICON_BOX, justifyContent: 'center' }}>
             <Icon name={name} size={focused ? 23 : 22} color={color as string} strokeWidth={focused ? 2.1 : 1.7} />
           </View>
-          <T
-            variant="caption"
-            color={color as string}
-            numberOfLines={1}
-            style={{ fontSize: 11, lineHeight: LABEL_BLOCK, marginTop: ICON_LABEL_GAP }}
-          >
-            {label}
-          </T>
+          {compactTabs ? null : (
+            <T
+              variant="caption"
+              color={color as string}
+              numberOfLines={1}
+              style={{ fontSize: 11, lineHeight: LABEL_BLOCK, marginTop: ICON_LABEL_GAP }}
+            >
+              {label}
+            </T>
+          )}
         </View>
       );
     };

@@ -1,0 +1,43 @@
+{
+  "api": "isolated 127.0.0.1:8299",
+  "billing_enforced": true,
+  "store_environment": "sandbox (synthetic rows, no store call)",
+  "active": {
+    "entitlement": {
+      "status": 200,
+      "can_use": true,
+      "state": "active"
+    },
+    "plan_trip": {
+      "status": 200,
+      "code": null
+    },
+    "plan_review": {
+      "status": 200,
+      "code": null
+    },
+    "discovery": {
+      "status": 200,
+      "code": null
+    }
+  },
+  "expired": {
+    "entitlement": {
+      "status": 200,
+      "can_use": false,
+      "state": "expired"
+    },
+    "plan_trip": {
+      "status": 402,
+      "code": "subscription_required"
+    },
+    "plan_review": {
+      "status": 402,
+      "code": "subscription_required"
+    },
+    "discovery": {
+      "status": 402,
+      "code": "subscription_required"
+    }
+  }
+}

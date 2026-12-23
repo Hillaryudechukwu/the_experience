@@ -1,0 +1,47 @@
+{
+  "destination": "bangkok",
+  "report": {
+    "published": 8,
+    "family_tagged": 0,
+    "free_flag": 1,
+    "untagged": 0,
+    "sources": {
+      "seed_demo": 8
+    },
+    "writes": 0
+  },
+  "unfiltered": {
+    "count": 8,
+    "unique": 8,
+    "meta": {},
+    "not_published_in_destination": []
+  },
+  "kids": {
+    "count": 0,
+    "unique": 0,
+    "meta": {},
+    "not_published_in_destination": [],
+    "without_family_category": [],
+    "family_tagged_missing_from_results": []
+  },
+  "free": {
+    "count": 1,
+    "unique": 1,
+    "meta": {},
+    "not_published_in_destination": [],
+    "not_flagged_free": [],
+    "free_missing_from_results": []
+  },
+  "kids_and_free": {
+    "count": 0,
+    "unique": 0,
+    "meta": {},
+    "not_published_in_destination": [],
+    "without_family_category": [],
+    "family_tagged_missing_from_results": [],
+    "not_flagged_free": [],
+    "free_missing_from_results": [
+      "Chatuchak Weekend Market"
+    ]
+  }
+}

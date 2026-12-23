@@ -26,6 +26,8 @@ test('typing a place name returns and renders the matching experience', async ({
   await page.getByPlaceholder('What do you feel like doing?').fill('British Museum');
 
   await expect(page.getByText('British Museum', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/Searching .+ for ‘British Museum’/)).toBeVisible();
+  await expect(page.getByText('Searching everything in this city.')).toHaveCount(0);
   await expect(page.getByText(/experience(?:s)? fit this/i)).toBeVisible();
   expect(responses).toContain(200);
 });

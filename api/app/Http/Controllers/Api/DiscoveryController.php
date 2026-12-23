@@ -112,6 +112,7 @@ class DiscoveryController extends ApiController
         $payload['interpreted'] = [
             'understood_as' => $parsed['echo'],
             'filters' => $input,
+            'query' => $request->input('q'),
         ];
 
         return response()->json($payload);
@@ -462,6 +463,11 @@ class DiscoveryController extends ApiController
                 return null;
             }
 
+            /* An explicit category miss is not a time, budget or distance problem. */
+            if (! empty($input['categories']) && ! $relaxable) {
+                return 'Nothing matched that filter. Clear it to see everything in this city.';
+            }
+
             return 'Nothing here fits all of that. Loosening the time, the budget or the distance would open it up.';
         }
 
@@ -514,6 +520,7 @@ class DiscoveryController extends ApiController
             'free_only' => ['sometimes', 'boolean'],
             'max_price_minor' => ['sometimes', 'integer', 'min:0'],
             'radius_metres' => ['sometimes', 'integer', 'min:200', 'max:50000'],
+            'include_unmapped' => ['sometimes', 'boolean'],
         ]);
 
         $input = array_filter([
@@ -530,6 +537,7 @@ class DiscoveryController extends ApiController
             'free_only' => $request->boolean('free_only') ?: null,
             'max_price_minor' => $request->input('max_price_minor'),
             'radius_metres' => $request->input('radius_metres'),
+            'include_unmapped' => $request->boolean('include_unmapped') ?: null,
             'query' => $request->input('query'),
         ], fn ($v) => $v !== null);
 

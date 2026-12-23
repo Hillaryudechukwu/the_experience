@@ -1,0 +1,2038 @@
+diff --git a/api/app/Console/Commands/CatalogueFamilyReportCommand.php b/api/app/Console/Commands/CatalogueFamilyReportCommand.php
+index 7864614..1c1a9ba 100644
+--- a/api/app/Console/Commands/CatalogueFamilyReportCommand.php
++++ b/api/app/Console/Commands/CatalogueFamilyReportCommand.php
+@@ -57,6 +57,22 @@ public function handle(): int
+             'untagged' => $untagged->count(),
+             'sources' => $sources,
+             'family_titles' => $family->pluck('title')->values()->all(),
++            /* Canonical ids, so the report can be compared with what discovery
++               actually returned for the same destination and filters. */
++            'published_ids' => $published->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
++            'family_ids' => $family->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
++            'free_ids' => $published->where('is_free', true)->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
++            'untagged_ids' => $untagged->pluck('id')->map(fn ($id) => (string) $id)->values()->all(),
++            'category_assignments' => $published
++                ->mapWithKeys(fn (Experience $experience) => [
++                    (string) $experience->id => [
++                        'title' => $experience->title,
++                        'categories' => $experience->categories->pluck('key')->values()->all(),
++                        'data_source' => (string) ($experience->data_source ?? 'unknown'),
++                        'is_free' => (bool) $experience->is_free,
++                    ],
++                ])
++                ->all(),
+             'writes' => 0,
+             'correction' => $family->isEmpty()
+                 ? 'No published venue currently carries the family category. Kids must return an empty set, not the unfiltered catalogue. Do not tag every venue as family. Review parks, zoos and genuinely child-suitable places before any human-approved correction.'
+diff --git a/api/app/Http/Controllers/Api/TripController.php b/api/app/Http/Controllers/Api/TripController.php
+index ab1f647..a68676c 100644
+--- a/api/app/Http/Controllers/Api/TripController.php
++++ b/api/app/Http/Controllers/Api/TripController.php
+@@ -16,6 +16,8 @@
+ use App\Domains\Trips\Models\Trip;
+ use Illuminate\Http\JsonResponse;
+ use Illuminate\Http\Request;
++use Illuminate\Support\Facades\Log;
++use Illuminate\Support\Str;
+ 
+ class TripController extends ApiController
+ {
+@@ -105,15 +107,26 @@ public function acceptReplan(Request $request, string $trip, string $itinerary):
+     /**
+      * Deterministic advice over the latest saved plan. Never reports all-clear
+      * when the check did not complete successfully.
++     *
++     * The answer always names the plan it describes (trip_id, itinerary_id,
++     * revision) and carries an explicit `status`: complete, partial, failed or
++     * no_plan. A client may send the identity it is displaying as optional
++     * `itinerary_id` and `revision`; when the saved plan has moved on, the
++     * answer is the same 409 stale_revision that edits already use, so advice
++     * for one schedule is never shown against another. The identity is only
++     * compared, never used to select a plan: the plan is always the caller's
++     * own trip's current itinerary.
+      */
+     public function review(Request $request, string $trip): JsonResponse
+     {
++        $expected = $this->expectedIdentity($request);
+         $model = $this->find($request, $trip);
+         $itinerary = $model->currentItinerary();
+ 
+         if ($itinerary === null) {
+             return response()->json([
+                 'data' => [
++                    'status' => 'no_plan',
+                     'checked_at' => now()->toIso8601String(),
+                     'coverage' => 'complete',
+                     'issues' => [],
+@@ -123,43 +136,147 @@ public function review(Request $request, string $trip): JsonResponse
+                     'writes' => 0,
+                     'timing_issue_count' => 0,
+                     'repeat_issue_count' => 0,
++                    'trip_id' => $model->id,
++                    'itinerary_id' => null,
++                    'revision' => null,
++                    'retryable' => false,
+                 ],
+             ]);
+         }
+ 
++        if ($stale = $this->staleAgainst($itinerary, $expected)) {
++            return $stale;
++        }
++
++        return $this->assess($model, $itinerary);
++    }
++
++    public function acknowledgeRepeats(Request $request, string $trip): JsonResponse
++    {
++        $data = $request->validate([
++            'entry_ids' => ['required', 'array', 'min:1'],
++            'entry_ids.*' => ['uuid'],
++        ]);
++        $expected = $this->expectedIdentity($request);
++
++        $model = $this->find($request, $trip);
++        $itinerary = $model->currentItinerary();
++        abort_if($itinerary === null, 422, 'There is no saved plan to review yet.');
++
++        /* Acknowledging repeats from advice about another schedule would
++           approve visits the traveller has not seen. */
++        if ($stale = $this->staleAgainst($itinerary, $expected)) {
++            return $stale;
++        }
++
++        $this->planReview->acknowledgeRepeats($itinerary, $data['entry_ids']);
++
++        $fresh = $itinerary->fresh(['days.items', 'trip.journey.destination', 'trip.journey.anchors']);
++
++        return $this->assess($model, $fresh ?? $itinerary);
++    }
++
++    /**
++     * @return array{itinerary_id: ?string, revision: ?int}
++     */
++    private function expectedIdentity(Request $request): array
++    {
++        $data = $request->validate([
++            'itinerary_id' => ['sometimes', 'nullable', 'string', 'max:64'],
++            'revision' => ['sometimes', 'nullable', 'integer', 'min:0'],
++        ]);
++
++        return [
++            'itinerary_id' => isset($data['itinerary_id']) ? (string) $data['itinerary_id'] : null,
++            'revision' => isset($data['revision']) ? (int) $data['revision'] : null,
++        ];
++    }
++
++    /**
++     * @param  array{itinerary_id: ?string, revision: ?int}  $expected
++     */
++    private function staleAgainst(Itinerary $itinerary, array $expected): ?JsonResponse
++    {
++        $revision = (int) ($itinerary->edit_revision ?? 0);
++        $mismatch = ($expected['itinerary_id'] !== null && strtolower($expected['itinerary_id']) !== strtolower((string) $itinerary->id))
++            || ($expected['revision'] !== null && $expected['revision'] !== $revision);
++
++        return $mismatch ? $this->staleResponse($itinerary->id, $revision) : null;
++    }
++
++    private function staleResponse(?string $itineraryId, int $revision): JsonResponse
++    {
++        return response()->json([
++            'code' => 'stale_revision',
++            'message' => 'The plan changed. Refresh and try again.',
++            'revision' => $revision,
++            'itinerary_id' => $itineraryId,
++        ], 409);
++    }
++
++    /**
++     * Run the read-only check and confirm the plan did not change underneath
++     * it. The itinerary row is re-read after evaluation: if another save moved
++     * the revision or replaced the current plan while entries were being read,
++     * the advice could mix two schedules, so it is refused as stale instead.
++     */
++    private function assess(Trip $trip, Itinerary $itinerary): JsonResponse
++    {
++        $revision = (int) ($itinerary->edit_revision ?? 0);
++
+         try {
+-            return response()->json(['data' => $this->planReview->review($itinerary)]);
+-        } catch (\Throwable) {
++            $review = $this->planReview->review($itinerary);
++        } catch (\Throwable $e) {
++            $errorId = (string) Str::uuid();
++
++            /* Once, with an opaque reference and the failure's type and
++               location. Not the message: it can carry SQL bindings, venue
++               names or times from the traveller's plan. */
++            Log::error('plan_review_failed', [
++                'error_id' => $errorId,
++                'exception' => $e::class,
++                'at' => basename($e->getFile()).':'.$e->getLine(),
++                'trip_id' => $trip->id,
++            ]);
++
+             return response()->json([
+                 'data' => [
++                    'status' => 'failed',
+                     'checked_at' => now()->toIso8601String(),
++                    /* Kept for clients that predate `status`: partial with no
++                       issues and all_clear false already reads as "not checked". */
+                     'coverage' => 'partial',
+                     'issues' => [],
++                    'unverified' => [],
+                     'summary' => 'The plan check did not finish. Nothing was marked as clear.',
+                     'all_clear' => false,
+                     'entries_checked' => 0,
+                     'writes' => 0,
+                     'timing_issue_count' => 0,
+                     'repeat_issue_count' => 0,
++                    'trip_id' => $trip->id,
++                    'itinerary_id' => $itinerary->id,
++                    'revision' => $revision,
++                    'retryable' => true,
++                    'error_id' => $errorId,
+                 ],
+             ]);
+         }
+-    }
+ 
+-    public function acknowledgeRepeats(Request $request, string $trip): JsonResponse
+-    {
+-        $data = $request->validate([
+-            'entry_ids' => ['required', 'array', 'min:1'],
+-            'entry_ids.*' => ['uuid'],
+-        ]);
++        $after = Itinerary::query()->whereKey($itinerary->id)->first(['id', 'trip_id', 'is_current', 'edit_revision']);
++        if ($after === null || ! $after->is_current || (int) ($after->edit_revision ?? 0) !== $revision) {
++            $current = $trip->currentItinerary();
+ 
+-        $model = $this->find($request, $trip);
+-        $itinerary = $model->currentItinerary();
+-        abort_if($itinerary === null, 422, 'There is no saved plan to review yet.');
+-
+-        $this->planReview->acknowledgeRepeats($itinerary, $data['entry_ids']);
++            return $this->staleResponse($current?->id, (int) ($current?->edit_revision ?? 0));
++        }
+ 
+-        return response()->json(['data' => $this->planReview->review($itinerary->fresh(['days.items', 'trip.journey.destination', 'trip.journey.anchors']))]);
++        return response()->json(['data' => array_merge($review, [
++            'status' => $review['coverage'] === 'complete' ? 'complete' : 'partial',
++            'trip_id' => $trip->id,
++            'itinerary_id' => $itinerary->id,
++            'revision' => $revision,
++            'retryable' => false,
++        ])]);
+     }
+ 
+     private function find(Request $request, string $id): Trip
+diff --git a/api/tests/Feature/CommercialReadinessTest.php b/api/tests/Feature/CommercialReadinessTest.php
+index f44783e..9eb73c0 100644
+--- a/api/tests/Feature/CommercialReadinessTest.php
++++ b/api/tests/Feature/CommercialReadinessTest.php
+@@ -7,6 +7,9 @@
+ use App\Domains\Discovery\Services\CandidateBuilder;
+ use App\Domains\Discovery\Services\ContextEngine;
+ use App\Domains\Identity\Models\GuestSession;
++use App\Domains\Itineraries\Services\PlanReviewService;
++use App\Domains\Itineraries\Services\ScheduleEvaluator;
++use Illuminate\Support\Facades\Log;
+ use App\Domains\Shared\ValueObjects\Actor;
+ use Illuminate\Support\Facades\DB;
+ use App\Domains\Trips\Models\Itinerary;
+@@ -261,6 +264,15 @@ public function test_r02_family_report_is_read_only(): void
+         $this->assertSame(0, $payload['writes']);
+         $this->assertSame($before, \App\Domains\Experiences\Models\Experience::query()->count());
+         $this->assertArrayHasKey('family_tagged', $payload);
++
++        /* Ids, so R02 can compare the report with discovery's actual answer. */
++        $this->assertCount($payload['published'], $payload['published_ids']);
++        $this->assertCount($payload['family_tagged'], $payload['family_ids']);
++        $this->assertCount($payload['free_flag'], $payload['free_ids']);
++        $this->assertCount($payload['published'], $payload['category_assignments']);
++        foreach ($payload['family_ids'] as $id) {
++            $this->assertContains('family', $payload['category_assignments'][$id]['categories']);
++        }
+     }
+ 
+     public function test_r04_review_is_read_only_and_separates_timing_from_repeats(): void
+@@ -497,6 +509,372 @@ public function test_r05_search_echoes_the_submitted_query(): void
+         $this->assertNull($empty->json('notice'));
+     }
+ 
++    /* ── PR #97 follow-up: FIX01 assessment identity ─────────────────── */
++
++    public function test_fix01_review_names_the_plan_it_assessed(): void
++    {
++        [$guest, $trip] = $this->r04Fixture();
++        $current = $this->currentPlan($trip);
++
++        $data = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->assertOk()->json('data');
++
++        $this->assertSame($trip->id, $data['trip_id']);
++        $this->assertSame($current->id, $data['itinerary_id']);
++        $this->assertSame((int) $current->edit_revision, $data['revision']);
++        $this->assertSame('partial' === $data['coverage'] ? 'partial' : 'complete', $data['status']);
++    }
++
++    public function test_fix01_delayed_review_for_an_older_revision_is_refused(): void
++    {
++        [$guest, $trip] = $this->r04Fixture();
++        $displayed = $this->currentPlan($trip);
++        $shown = (int) $displayed->edit_revision;
++
++        /* Client B saves: the revision moves on while A still shows $shown. */
++        $displayed->increment('edit_revision');
++
++        $stale = $this->getJson(
++            "/api/trips/{$trip->id}/review?itinerary_id={$displayed->id}&revision={$shown}",
++            $this->as($guest),
++        )->assertStatus(409);
++
++        $this->assertSame('stale_revision', $stale->json('code'));
++        $this->assertSame($shown + 1, $stale->json('revision'));
++        $this->assertSame($displayed->id, $stale->json('itinerary_id'));
++        $this->assertNull($stale->json('data'));
++
++        $this->postJson("/api/trips/{$trip->id}/review", [
++            'itinerary_id' => $displayed->id,
++            'revision' => $shown,
++        ], $this->as($guest))->assertStatus(409)->assertJsonPath('code', 'stale_revision');
++
++        $fresh = $this->getJson(
++            "/api/trips/{$trip->id}/review?itinerary_id={$displayed->id}&revision=".($shown + 1),
++            $this->as($guest),
++        )->assertOk()->json('data');
++        $this->assertSame($shown + 1, $fresh['revision']);
++        $this->assertSame(5, $fresh['timing_issue_count']);
++    }
++
++    public function test_fix01_replacement_itinerary_with_the_same_revision_is_refused(): void
++    {
++        [$guest, $trip] = $this->r04Fixture();
++        $old = $this->currentPlan($trip);
++        $revision = (int) $old->edit_revision;
++        $replacement = $this->replaceCurrentPlan($old, $revision);
++
++        $stale = $this->getJson(
++            "/api/trips/{$trip->id}/review?itinerary_id={$old->id}&revision={$revision}",
++            $this->as($guest),
++        )->assertStatus(409);
++        $this->assertSame($replacement->id, $stale->json('itinerary_id'));
++        $this->assertSame($revision, $stale->json('revision'));
++
++        $ok = $this->getJson(
++            "/api/trips/{$trip->id}/review?itinerary_id={$replacement->id}&revision={$revision}",
++            $this->as($guest),
++        )->assertOk()->json('data');
++        $this->assertSame($replacement->id, $ok['itinerary_id']);
++        $this->assertSame(0, $ok['entries_checked']);
++    }
++
++    public function test_fix01_revision_zero_is_a_real_revision(): void
++    {
++        [$guest, $trip] = $this->r04Fixture();
++        $plan = $this->currentPlan($trip);
++        $plan->forceFill(['edit_revision' => 0])->save();
++
++        $ok = $this->getJson("/api/trips/{$trip->id}/review?itinerary_id={$plan->id}&revision=0", $this->as($guest))
++            ->assertOk()
++            ->json('data');
++        $this->assertSame(0, $ok['revision']);
++
++        $plan->forceFill(['edit_revision' => 1])->save();
++        $this->getJson("/api/trips/{$trip->id}/review?itinerary_id={$plan->id}&revision=0", $this->as($guest))
++            ->assertStatus(409);
++    }
++
++    public function test_fix01_another_travellers_itinerary_id_never_selects_their_plan(): void
++    {
++        [$guestA, $tripA] = $this->r04Fixture();
++        [$guestB, $tripB] = $this->r04Fixture();
++        $planA = $this->currentPlan($tripA);
++        $planB = $this->currentPlan($tripB);
++
++        /* B names A's itinerary against B's own trip: compared, not selected. */
++        $refused = $this->getJson(
++            "/api/trips/{$tripB->id}/review?itinerary_id={$planA->id}&revision={$planA->edit_revision}",
++            $this->as($guestB),
++        )->assertStatus(409);
++        $this->assertSame($planB->id, $refused->json('itinerary_id'));
++
++        /* And A's trip stays A's. */
++        $this->getJson("/api/trips/{$tripA->id}/review", $this->as($guestB))->assertNotFound();
++        $this->postJson("/api/trips/{$tripA->id}/review/repeats", ['entry_ids' => [(string) Str::uuid()]], $this->as($guestB))
++            ->assertNotFound();
++    }
++
++    public function test_fix01_a_save_during_evaluation_is_reported_as_stale(): void
++    {
++        [$guest, $trip] = $this->r04Fixture();
++        $plan = $this->currentPlan($trip);
++        $before = (int) $plan->edit_revision;
++
++        $this->app->instance(PlanReviewService::class, new class($this->app->make(ScheduleEvaluator::class)) extends PlanReviewService
++        {
++            public function review(Itinerary $itinerary): array
++            {
++                $result = parent::review($itinerary);
++                /* Another device saves while this check is reading entries. */
++                Itinerary::query()->whereKey($itinerary->id)->increment('edit_revision');
++
++                return $result;
++            }
++        });
++
++        $stale = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->assertStatus(409);
++        $this->assertSame('stale_revision', $stale->json('code'));
++        $this->assertSame($before + 1, $stale->json('revision'));
++    }
++
++    public function test_fix01_stale_repeat_acknowledgement_is_refused_without_writing(): void
++    {
++        [$guest, $trip] = $this->r04Fixture();
++        $plan = $this->currentPlan($trip);
++        $shown = (int) $plan->edit_revision;
++        $repeat = collect($this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->json('data.issues'))
++            ->firstWhere('reason', 'repeat_visit');
++        $ids = array_column($repeat['evidence']['visits'], 'entry_id');
++
++        $acksBefore = $plan->fresh()->repeat_acknowledgements;
++        $plan->increment('edit_revision');
++
++        $this->postJson("/api/trips/{$trip->id}/review/repeats", [
++            'entry_ids' => $ids,
++            'itinerary_id' => $plan->id,
++            'revision' => $shown,
++        ], $this->as($guest))->assertStatus(409);
++        $this->assertSame($acksBefore, $plan->fresh()->repeat_acknowledgements);
++
++        $acked = $this->postJson("/api/trips/{$trip->id}/review/repeats", [
++            'entry_ids' => $ids,
++            'itinerary_id' => $plan->id,
++            'revision' => $shown + 1,
++        ], $this->as($guest))->assertOk()->json('data');
++        $this->assertSame(0, $acked['repeat_issue_count']);
++        $this->assertSame(5, $acked['timing_issue_count']);
++        $this->assertSame($shown + 1, $acked['revision']);
++    }
++
++    public function test_fix01_assessment_performs_no_writes(): void
++    {
++        [$guest, $trip] = $this->r04Fixture();
++        $plan = $this->currentPlan($trip);
++        $snapshot = [
++            ItineraryItem::query()->count(),
++            Itinerary::query()->count(),
++            (int) $plan->edit_revision,
++            $plan->repeat_acknowledgements,
++            DB::table('bookings')->count(),
++        ];
++
++        $writes = [];
++        DB::listen(function ($query) use (&$writes) {
++            if (preg_match('/^\s*(insert|update|delete)\b/i', $query->sql)) {
++                $writes[] = $query->sql;
++            }
++        });
++
++        $this->getJson("/api/trips/{$trip->id}/review?itinerary_id={$plan->id}&revision={$plan->edit_revision}", $this->as($guest))->assertOk();
++        $this->postJson("/api/trips/{$trip->id}/review", [], $this->as($guest))->assertOk();
++        $this->getJson("/api/trips/{$trip->id}/review?itinerary_id={$plan->id}&revision=999", $this->as($guest))->assertStatus(409);
++
++        $writes = array_values(array_filter($writes, fn (string $sql) => ! str_contains($sql, 'guest_sessions') && ! str_contains($sql, 'rate_limit')));
++        $this->assertSame([], $writes);
++        $fresh = $plan->fresh();
++        $this->assertSame($snapshot, [
++            ItineraryItem::query()->count(),
++            Itinerary::query()->count(),
++            (int) $fresh->edit_revision,
++            $fresh->repeat_acknowledgements,
++            DB::table('bookings')->count(),
++        ]);
++    }
++
++    /* ── PR #97 follow-up: FIX02 explicit failure status ─────────────── */
++
++    public function test_fix02_thrown_assessment_returns_failed_status_and_logs_once_safely(): void
++    {
++        [$guest, $trip] = $this->r04Fixture();
++        $plan = $this->currentPlan($trip);
++        $this->bindFailingReview('SELECT secret FROM itinerary_items WHERE title = \'K. Panich\'');
++        Log::spy();
++
++        $response = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->assertOk();
++        $data = $response->json('data');
++
++        $this->assertSame('failed', $data['status']);
++        $this->assertFalse($data['all_clear']);
++        $this->assertTrue($data['retryable']);
++        $this->assertSame([], $data['issues']);
++        $this->assertSame(0, $data['writes']);
++        $this->assertSame($plan->id, $data['itinerary_id']);
++        $this->assertSame((int) $plan->edit_revision, $data['revision']);
++        $this->assertTrue(Str::isUuid($data['error_id']));
++        $this->assertStringNotContainsString('K. Panich', $response->getContent());
++        $this->assertStringNotContainsString('SELECT', $response->getContent());
++
++        Log::shouldHaveReceived('error')->once()->withArgs(function (string $message, array $context) use ($data) {
++            $encoded = json_encode($context);
++
++            return $message === 'plan_review_failed'
++                && $context['error_id'] === $data['error_id']
++                && $context['exception'] === \RuntimeException::class
++                && ! str_contains((string) $encoded, 'K. Panich')
++                && ! str_contains((string) $encoded, 'SELECT');
++        });
++    }
++
++    public function test_fix02_retry_after_failure_returns_the_real_assessment(): void
++    {
++        [$guest, $trip] = $this->r04Fixture();
++        /* Fails the first request only, as a transient outage would. */
++        $this->app->instance(PlanReviewService::class, new class($this->app->make(ScheduleEvaluator::class)) extends PlanReviewService
++        {
++            public int $calls = 0;
++
++            public function review(Itinerary $itinerary): array
++            {
++                if (++$this->calls === 1) {
++                    throw new \RuntimeException('transient');
++                }
++
++                return parent::review($itinerary);
++            }
++        });
++
++        $failed = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->json('data');
++        $this->assertSame('failed', $failed['status']);
++
++        $recovered = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->assertOk()->json('data');
++
++        $this->assertContains($recovered['status'], ['complete', 'partial']);
++        $this->assertSame(5, $recovered['timing_issue_count']);
++        $this->assertSame(1, $recovered['repeat_issue_count']);
++        $this->assertFalse($recovered['all_clear']);
++    }
++
++    public function test_fix02_failed_check_does_not_hide_access_control(): void
++    {
++        [, $trip] = $this->r04Fixture();
++        $stranger = GuestSession::create(['token' => Str::random(40)]);
++        $this->bindFailingReview('boom');
++
++        $this->getJson("/api/trips/{$trip->id}/review", $this->as($stranger))->assertNotFound();
++        $this->getJson("/api/trips/{$trip->id}/review")->assertNotFound();
++    }
++
++    public function test_fix02_no_plan_partial_and_complete_are_distinct(): void
++    {
++        [$guest, $trip] = $this->bangkok(['fri' => [['09:00', '22:00']]]);
++
++        $none = $this->getJson("/api/trips/{$trip->id}/review", $this->as($guest))->assertOk()->json('data');
++        $this->assertSame('no_plan', $none['status']);
++        $this->assertFalse($none['all_clear']);
++        $this->assertFalse($none['retryable']);
++        $this->assertNull($none['itinerary_id']);
++
++        [$guest2, $trip2] = $this->r04Fixture();
++        $partial = $this->getJson("/api/trips/{$trip2->id}/review", $this->as($guest2))->json('data');
++        $this->assertSame($partial['coverage'], $partial['status']);
++        $this->assertNotEmpty($partial['issues']);
++        $this->assertFalse($partial['all_clear']);
++
++        $clean = $this->replaceCurrentPlan($this->currentPlan($trip2), 3);
++        $complete = $this->getJson("/api/trips/{$trip2->id}/review", $this->as($guest2))->json('data');
++        $this->assertSame('complete', $complete['status']);
++        $this->assertTrue($complete['all_clear']);
++        $this->assertSame($clean->id, $complete['itinerary_id']);
++    }
++
++    /* ── PR #97 follow-up: integrated Bangkok regression ─────────────── */
++
++    public function test_bangkok_schedule_warnings_appear_on_the_automatic_get(): void
++    {
++        [$guest, $trip] = $this->r04Fixture();
++        $plan = $this->currentPlan($trip);
++
++        /* The Plan screen's own request: a GET naming what it displays. */
++        $data = $this->getJson(
++            "/api/trips/{$trip->id}/review?itinerary_id={$plan->id}&revision={$plan->edit_revision}",
++            $this->as($guest),
++        )->assertOk()->json('data');
++
++        $this->assertSame(5, $data['timing_issue_count']);
++        $this->assertSame(1, $data['repeat_issue_count']);
++        $this->assertSame('5 timing conflicts and 1 repeat to review', $data['summary']);
++        $this->assertFalse($data['all_clear']);
++
++        $titles = collect($data['issues'])->where('reason', '!=', 'repeat_visit')->pluck('title')->sort()->values()->all();
++        $this->assertSame([
++            'Bangkok City Pillar Shrine',
++            'K. Panich',
++            'Museum Siam',
++            'National Museum Bangkok',
++            'Temple of the Emerald Buddha',
++        ], $titles);
++
++        /* Destination time, not UTC: each issue date is the Bangkok calendar day. */
++        $this->assertEqualsCanonicalizing(['2026-12-25', '2026-12-26'], collect($data['issues'])->pluck('date')->unique()->values()->all());
++
++        /* Day count labels still come from the visible items. */
++        $days = $this->getJson("/api/trips/{$trip->id}", $this->as($guest))->json('data.itinerary.days');
++        foreach ($days as $day) {
++            $this->assertStringNotContainsString('3 experiences planned', (string) $day['summary']);
++        }
++    }
++
++    private function as(GuestSession $guest): array
++    {
++        return ['X-Guest-Token' => $guest->token];
++    }
++
++    private function currentPlan(Trip $trip): Itinerary
++    {
++        return Itinerary::query()->where('trip_id', $trip->id)->where('is_current', true)->firstOrFail();
++    }
++
++    /** A replan accepted elsewhere: a new current itinerary at a chosen revision, no entries. */
++    private function replaceCurrentPlan(Itinerary $old, int $revision): Itinerary
++    {
++        $old->forceFill(['is_current' => false])->save();
++        $copy = $old->replicate(['id']);
++        $copy->forceFill([
++            'version' => (int) $old->version + 1,
++            'is_current' => true,
++            'edit_revision' => $revision,
++            'repeat_acknowledgements' => [],
++        ])->save();
++
++        return $copy;
++    }
++
++    private function bindFailingReview(string $message): void
++    {
++        $this->app->instance(PlanReviewService::class, new class($this->app->make(ScheduleEvaluator::class), $message) extends PlanReviewService
++        {
++            public function __construct(ScheduleEvaluator $schedule, private string $failure)
++            {
++                parent::__construct($schedule);
++            }
++
++            public function review(Itinerary $itinerary): array
++            {
++                throw new \RuntimeException($this->failure);
++            }
++        });
++    }
++
+     /**
+      * @return array{0: GuestSession, 1: Trip, 2: mixed, 3: CarbonImmutable}
+      */
+diff --git a/mobile/app/(tabs)/trip.tsx b/mobile/app/(tabs)/trip.tsx
+index e7d83de..defec42 100644
+--- a/mobile/app/(tabs)/trip.tsx
++++ b/mobile/app/(tabs)/trip.tsx
+@@ -9,17 +9,28 @@ import {
+   useCreateTrip,
+   useJourney,
+   useAcknowledgeRepeats,
++  currentPlanScope,
+   usePlanCheck,
+   usePlanReview,
++  useRefreshPlanCheck,
+   useRemoveTripItem,
+   useReplan,
+   useRestoreTripItem,
+   useTrip,
+   useUpdateTripItem,
+   recordEvents,
+-  type PlanReview,
+   type ReplanResult,
+ } from '../../src/api/hooks';
++import {
++  PlanIdentityMismatch,
++  PlanScopeChanged,
++  issuesForItem,
++  matchesPlanIdentity,
++  planCheckView,
++  planIdentity,
++  reviewStatus,
++  type PlanCheckResult,
++} from '../../src/api/planCheck';
+ import type { ItineraryItem } from '../../src/api/types';
+ import { stayDates, weekdayOf } from '../../src/components/AddToPlanSheet';
+ import { acknowledgementsFromError } from '../../src/lib/scheduleAcknowledgements';
+@@ -86,6 +97,26 @@ export default function TripScreen() {
+     trip?.itinerary?.edit_revision,
+   );
+   const acknowledgeRepeats = useAcknowledgeRepeats(session.tripId);
++  const refreshPlanCheck = useRefreshPlanCheck();
++  /* The schedule on screen. Every piece of advice below is shown only when it
++     was asked for, and answered, for exactly this. */
++  const shownIdentity = planIdentity(
++    currentPlanScope(),
++    session.tripId,
++    trip?.itinerary?.id,
++    trip?.itinerary?.edit_revision,
++  );
++  const shownKey = shownIdentity
++    ? `${shownIdentity.scope}|${shownIdentity.tripId}|${shownIdentity.itineraryId}|${shownIdentity.revision}`
++    : '';
++  const checkView = planCheckView({
++    current: shownIdentity,
++    data: planCheck.data,
++    error: planCheck.error,
++    isFetching: planCheck.isFetching,
++  });
++  const verifiedCheck = checkView.kind === 'result' ? checkView.review : undefined;
++  const [refreshing, setRefreshing] = useState(false);
+   const updateItem = useUpdateTripItem();
+   const removeItem = useRemoveTripItem();
+   const restoreItem = useRestoreTripItem();
+@@ -94,7 +125,9 @@ export default function TripScreen() {
+   /* What the check said, shown ahead of any replan. `reviewError` is separate
+      from `planReview` on purpose: a check that did not run must never be read
+      as a check that found nothing. */
+-  const [planReview, setPlanReview] = useState<PlanReview | null>(null);
++  const [reviewResult, setPlanReview] = useState<PlanCheckResult | null>(null);
++  /* A sheet opened for one schedule shows nothing once the plan moves on. */
++  const planReview = reviewResult && matchesPlanIdentity(reviewResult, shownIdentity) ? reviewResult.review : null;
+   const [reviewError, setReviewError] = useState<string | null>(null);
+   const [reviewOpen, setReviewOpen] = useState(false);
+   const [stop, setStop] = useState<StopTarget | null>(null);
+@@ -103,6 +136,14 @@ export default function TripScreen() {
+   const [pendingAcknowledgements, setPendingAcknowledgements] = useState<string[]>([]);
+   const [undo, setUndo] = useState<{ token: string; title: string; expiresAt: number } | null>(null);
+ 
++  /* A different schedule (or account) on screen: drop the previous answer and
++     any sheet built from it, rather than leave old advice beside new rows. */
++  useEffect(() => {
++    setPlanReview((previous) => (previous && !matchesPlanIdentity(previous, shownIdentity) ? null : previous));
++    setReviewOpen((open) => (open && !reviewError ? false : open));
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [shownKey]);
++
+   /* The undo offer lapses with the server's token. */
+   useEffect(() => {
+     if (!undo) return;
+@@ -159,17 +200,31 @@ export default function TripScreen() {
+     setReviewError(null);
+     setPlanReview(null);
+ 
+-    let result: PlanReview;
++    let result: PlanCheckResult;
+     try {
+-      result = await review.mutateAsync();
++      result = await review.mutateAsync(shownIdentity);
+     } catch (cause) {
+-      setReviewError(cause instanceof Error ? cause.message : 'The connection dropped. Try again.');
++      if (cause instanceof PlanScopeChanged) return;
++      setReviewError(
++        cause instanceof PlanIdentityMismatch
++          ? 'Your plan changed while it was being checked. It has been refreshed; check again.'
++          : cause instanceof Error
++            ? cause.message
++            : 'The connection dropped. Try again.',
++      );
++      setReviewOpen(true);
++      return;
++    }
++
++    /* A check that did not finish is a failure, whatever HTTP status carried it. */
++    if (reviewStatus(result.review) === 'failed') {
++      setReviewError('The plan check did not finish. Nothing was marked as clear.');
+       setReviewOpen(true);
+       return;
+     }
+ 
+     setPlanReview(result);
+-    if (result.issues.length > 0) {
++    if (result.review.issues.length > 0) {
+       setReviewOpen(true);
+       return;
+     }
+@@ -436,36 +491,69 @@ export default function TripScreen() {
+ 
+       {itinerary ? (
+         <Gutter style={{ marginTop: space.sm }}>
+-          {planCheck.isError ? (
+-            <Note tone="warning">
+-              We couldn't check this plan. Try again.
+-            </Note>
+-          ) : planCheck.isLoading && !planCheck.data ? (
+-            <Note tone="info">Checking this plan…</Note>
+-          ) : planCheck.data ? (
+-            <Pressable
+-              accessibilityRole="button"
+-              accessibilityLabel={planCheck.data.summary}
+-              onPress={() => {
+-                setPlanReview(planCheck.data);
+-                setReviewError(null);
+-                setReviewOpen(true);
+-              }}
+-            >
+-              <Note tone={planCheck.data.all_clear ? 'success' : planCheck.data.issues.length > 0 ? 'warning' : 'info'}>
+-                {planCheck.data.coverage === 'partial' && planCheck.data.issues.length === 0
+-                  ? planCheck.data.summary
+-                  : planCheck.data.issues.length > 0
+-                    ? planCheck.data.summary
+-                    : planCheck.data.all_clear
+-                      ? planCheck.data.summary
+-                      : 'We couldn\'t check this plan. Try again.'}
+-              </Note>
+-            </Pressable>
+-          ) : null}
+-          {planCheck.isError ? (
+-            <Button label="Try again" tone="secondary" onPress={() => void planCheck.refetch()} />
+-          ) : null}
++          <View accessibilityLiveRegion="polite">
++            {checkView.kind === 'failed' ? (
++              <View style={{ gap: space.xs }}>
++                <Note tone="warning">
++                  {checkView.retrying
++                    ? 'Checking this plan again…'
++                    : "We couldn't check this plan, so nothing is marked as clear. Your plan is unchanged."}
++                </Note>
++                <Button
++                  label="Try the check again"
++                  tone="secondary"
++                  loading={checkView.retrying}
++                  onPress={() => {
++                    if (planCheck.isFetching) return;
++                    void planCheck.refetch({ cancelRefetch: false });
++                  }}
++                />
++              </View>
++            ) : checkView.kind === 'refresh' ? (
++              <View style={{ gap: space.xs }}>
++                <Note tone="info">This plan changed while it was being checked. Refresh to check the latest version.</Note>
++                <Button
++                  label={refreshing || checkView.refreshing ? 'Refreshing…' : 'Refresh plan check'}
++                  tone="secondary"
++                  loading={refreshing || checkView.refreshing}
++                  onPress={async () => {
++                    if (refreshing || planCheck.isFetching) return;
++                    setRefreshing(true);
++                    try {
++                      await refreshPlanCheck(shownIdentity, session.tripId);
++                    } finally {
++                      setRefreshing(false);
++                    }
++                  }}
++                />
++              </View>
++            ) : checkView.kind === 'checking' ? (
++              <Note tone="info">Checking this plan…</Note>
++            ) : checkView.kind === 'result' ? (
++              <Pressable
++                accessibilityRole="button"
++                accessibilityLabel={checkView.review.summary}
++                onPress={() => {
++                  if (!planCheck.data || !matchesPlanIdentity(planCheck.data, shownIdentity)) return;
++                  setPlanReview(planCheck.data);
++                  setReviewError(null);
++                  setReviewOpen(true);
++                }}
++              >
++                <Note
++                  tone={
++                    checkView.review.issues.length > 0
++                      ? 'warning'
++                      : checkView.status === 'complete' && checkView.review.all_clear
++                        ? 'success'
++                        : 'info'
++                  }
++                >
++                  {checkView.review.summary}
++                </Note>
++              </Pressable>
++            ) : null}
++          </View>
+         </Gutter>
+       ) : null}
+ 
+@@ -545,7 +633,7 @@ export default function TripScreen() {
+                   timezone={tz}
+                   first={index === 0}
+                   last={index === day.items.length - 1}
+-                  warnings={issuesForItem(planCheck.data, item.id)}
++                  warnings={issuesForItem(verifiedCheck, item.id)}
+                   onOpen={() => item.experience && router.push(`/experience/${item.experience.id}`)}
+                   onEdit={isEditableStop(item) ? () => openStop({ item, date: day.date }) : undefined}
+                 />
+@@ -736,8 +824,25 @@ export default function TripScreen() {
+                                 : [];
+                               const ids = visits.map((visit) => visit.entry_id);
+                               if (ids.length === 0) return;
+-                              const next = await acknowledgeRepeats.mutateAsync(ids);
+-                              setPlanReview(next);
++                              const advisedFor = reviewResult?.identity;
++                              if (!advisedFor || acknowledgeRepeats.isPending) return;
++                              try {
++                                const next = await acknowledgeRepeats.mutateAsync({ entryIds: ids, identity: advisedFor });
++                                if (reviewStatus(next.review) === 'failed') {
++                                  setPlanReview(null);
++                                  setReviewError('Your choice was saved, but the plan check did not finish. Nothing was marked as clear.');
++                                  return;
++                                }
++                                setPlanReview(next);
++                              } catch (cause) {
++                                if (cause instanceof PlanScopeChanged) return;
++                                setPlanReview(null);
++                                setReviewError(
++                                  cause instanceof PlanIdentityMismatch
++                                    ? 'Your plan changed, so these visits were not confirmed. Check the latest plan.'
++                                    : 'We could not confirm these visits. Check the plan again before relying on it.',
++                                );
++                              }
+                             }}
+                           />
+                         ) : null}
+@@ -812,19 +917,6 @@ function hideDuplicateCountSummary(day: {
+   return Boolean(day.count_label) || (day.experience_count ?? day.items.filter((item) => item.kind === 'experience').length) === day.items.length;
+ }
+ 
+-function issuesForItem(review: PlanReview | undefined, itemId: string): string[] {
+-  if (!review) return [];
+-
+-  return review.issues
+-    .filter((issue) => {
+-      if (issue.entry_id === itemId) return true;
+-      const visits = Array.isArray(issue.evidence?.visits) ? (issue.evidence?.visits as { entry_id?: string }[]) : [];
+-
+-      return visits.some((visit) => visit.entry_id === itemId);
+-    })
+-    .map((issue) => issue.message);
+-}
+-
+ /** One row of the vertical timeline, with its rail and marker. */
+ function TimelineRow({
+   item,
+diff --git a/mobile/src/api/hooks.ts b/mobile/src/api/hooks.ts
+index f398dbe..be29951 100644
+--- a/mobile/src/api/hooks.ts
++++ b/mobile/src/api/hooks.ts
+@@ -28,6 +28,18 @@ import type {
+   Trip,
+ } from './types';
+ import { discoveryPayload, useSession } from '../store/session';
++import {
++  MismatchBudget,
++  PlanIdentityMismatch,
++  PlanScopeChanged,
++  isStaleRevision,
++  planIdentity,
++  reviewMatches,
++  sameIdentity,
++  type PlanCheckResult,
++  type PlanIdentity,
++  type PlanReview,
++} from './planCheck';
+ 
+ /** Stable per-intent key so a retried tap cannot create a second booking. */
+ export function newIdempotencyKey(): string {
+@@ -1005,73 +1017,180 @@ export function useRestoreTripItem() {
+   });
+ }
+ 
+-export type PlanReviewIssue = {
+-  entry_id: string;
+-  experience_id: string | null;
+-  title: string;
+-  date: string;
+-  reason: string;
+-  severity: string;
+-  message: string;
+-  evidence: Record<string, unknown> | null;
+-  acknowledge_required: boolean;
+-  alternatives: { action: string; label: string }[];
+-};
++export type { PlanReview, PlanReviewIssue, PlanReviewStatus, PlanIdentity, PlanCheckResult } from './planCheck';
+ 
+-export type PlanReview = {
+-  checked_at: string;
+-  coverage: 'complete' | 'partial';
+-  issues: PlanReviewIssue[];
+-  summary: string;
+-  all_clear: boolean;
+-  entries_checked?: number;
+-  unverified?: { entry_id: string; title: string; reason: string }[];
+-  revision?: number;
+-  itinerary_id?: string;
+-  timing_issue_count?: number;
+-  repeat_issue_count?: number;
+-  affected_visit_count?: number;
+-};
++const planMismatchBudget = new MismatchBudget();
++
++/** The account scope a request is made under; see bumpEntitlementScope. */
++export function currentPlanScope(): number {
++  return entitlementScope;
++}
++
++function reviewPath(tripId: string, identity: PlanIdentity | null): string {
++  if (!identity) return `/trips/${tripId}/review`;
++  const params = new URLSearchParams({ itinerary_id: identity.itineraryId, revision: String(identity.revision) });
++
++  return `/trips/${tripId}/review?${params}`;
++}
++
++/** One request; a 409 stale_revision is an answer ("not this plan"), not a failure. */
++async function requestReview(
++  run: () => Promise<PlanReview>,
++): Promise<{ review: PlanReview } | { stale: true }> {
++  try {
++    return { review: await run() };
++  } catch (cause) {
++    if (isStaleRevision(cause)) return { stale: true };
++    throw cause;
++  }
++}
+ 
+ /**
+  * The server's check of the saved plan. A mutation, because the traveller asks
+  * for it ("Should I change anything?") — it is POST and never runs by itself.
+- * `usePlanReview(tripId)` binds the trip id like useReplan does.
++ * `usePlanReview(tripId)` binds the trip id like useReplan does. The caller
++ * passes the identity it displays; an answer for any other schedule throws
++ * PlanIdentityMismatch and refreshes the trip instead of being shown.
+  */
+ export function usePlanReview(tripId: string | null) {
+   const client = useQueryClient();
+ 
+   return useMutation({
+-    mutationFn: () => wrapped(http.post<{ data: PlanReview }>(`/trips/${tripId}/review`, {})),
+-    onSuccess: () => {
+-      void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
+-      void client.invalidateQueries({ queryKey: ['plan-check'] });
++    mutationFn: async (identity: PlanIdentity | null): Promise<PlanCheckResult> => {
++      if (!identity) throw new PlanIdentityMismatch(true);
++      const outcome = await requestReview(() =>
++        wrapped(
++          http.post<{ data: PlanReview }>(`/trips/${tripId}/review`, {
++            itinerary_id: identity.itineraryId,
++            revision: identity.revision,
++          }),
++        ),
++      );
++      if (identity.scope !== entitlementScope) throw new PlanScopeChanged();
++      if ('stale' in outcome || !reviewMatches(outcome.review, identity)) {
++        void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
++        throw new PlanIdentityMismatch(false);
++      }
++
++      return { review: outcome.review, identity };
++    },
++    onSuccess: (result) => {
++      /* The manual answer is the freshest for this identity: share it rather
++         than invalidate, which would only ask the same question again. */
++      client.setQueryData(
++        keys.planCheck(result.identity.tripId, result.identity.itineraryId, result.identity.revision),
++        result,
++      );
+     },
+   });
+ }
+ 
+-/** Read-only plan assessment for the Plan screen. Keyed so a stale account cannot land. */
++/**
++ * Read-only plan assessment for the Plan screen.
++ *
++ * Keyed by account scope, trip, itinerary and revision, and also verified: the
++ * request names the schedule on screen and the answer must name it back. On a
++ * mismatch the trip is re-read once. If the fresh read shows a different
++ * schedule, the key changes and that query is the recheck; if it shows the
++ * same one, the check is asked once more and then stops, offering a manual
++ * refresh rather than looping.
++ */
+ export function usePlanCheck(
+   tripId: string | null,
+   itineraryId: string | null,
+   revision: number | undefined,
+ ) {
++  const client = useQueryClient();
++  const scope = entitlementScope;
++  const identity = planIdentity(scope, tripId, itineraryId, revision);
++
+   return useQuery({
+-    enabled: !!tripId && !!itineraryId,
+-    queryKey: keys.planCheck(tripId ?? '', itineraryId ?? '', revision ?? 0),
+-    queryFn: () => wrapped(http.get<{ data: PlanReview }>(`/trips/${tripId}/review`)),
++    enabled: identity !== null,
++    queryKey: keys.planCheck(tripId ?? '', itineraryId ?? '', revision ?? -1),
++    queryFn: async (): Promise<PlanCheckResult> => {
++      const expected = identity!;
++      const ask = () => requestReview(() => wrapped(http.get<{ data: PlanReview }>(reviewPath(expected.tripId, expected))));
++      const settled = (outcome: Awaited<ReturnType<typeof ask>>): PlanCheckResult | null => {
++        if (expected.scope !== entitlementScope) throw new PlanScopeChanged();
++        if ('stale' in outcome) return null;
++        /* A failed check names its plan too, but it carries no advice; it is
++           still verified so a failure for an old plan is not shown either. */
++        if (!reviewMatches(outcome.review, expected)) return null;
++        planMismatchBudget.settle(expected);
++
++        return { review: outcome.review, identity: expected };
++      };
++
++      const first = settled(await ask());
++      if (first) return first;
++
++      if (!planMismatchBudget.take(expected)) throw new PlanIdentityMismatch(true);
++      await client.refetchQueries({ queryKey: keys.trip(expected.tripId), exact: true });
++      if (expected.scope !== entitlementScope) throw new PlanScopeChanged();
++
++      const fresh = client.getQueryData<Trip>(keys.trip(expected.tripId));
++      const freshIdentity = planIdentity(scope, expected.tripId, fresh?.itinerary?.id, fresh?.itinerary?.edit_revision);
++      if (!sameIdentity(freshIdentity, expected)) throw new PlanIdentityMismatch(false);
++
++      const second = settled(await ask());
++      if (second) return second;
++
++      throw new PlanIdentityMismatch(true);
++    },
++    /* Mismatches are handled above, a changed account is never retried, and
++       a 4xx is an answer. One retry for a dropped connection, as elsewhere. */
++    retry: (failureCount, error) =>
++      !(error instanceof PlanIdentityMismatch) &&
++      !(error instanceof PlanScopeChanged) &&
++      !(error instanceof ApiError && error.status >= 400 && error.status < 500) &&
++      failureCount < 1,
+     staleTime: 30_000,
+     refetchOnWindowFocus: true,
+   });
+ }
+ 
++/** The traveller asked to refresh after a repeated mismatch: re-read the trip, then check once more. */
++export function useRefreshPlanCheck() {
++  const client = useQueryClient();
++
++  return async (identity: PlanIdentity | null, tripId: string | null) => {
++    if (identity) planMismatchBudget.reset(identity);
++    if (!tripId) return;
++    await client.refetchQueries({ queryKey: keys.trip(tripId), exact: true });
++    await client.invalidateQueries({ queryKey: ['plan-check', entitlementScope, tripId] });
++  };
++}
++
++/**
++ * "Keep all visits". Sends the identity the advice was for, so the server
++ * refuses to approve repeats on a plan the traveller has not seen.
++ */
+ export function useAcknowledgeRepeats(tripId: string | null) {
+   const client = useQueryClient();
+ 
+   return useMutation({
+-    mutationFn: (entryIds: string[]) =>
+-      wrapped(http.post<{ data: PlanReview }>(`/trips/${tripId}/review/repeats`, { entry_ids: entryIds })),
+-    onSuccess: () => {
++    mutationFn: async ({ entryIds, identity }: { entryIds: string[]; identity: PlanIdentity }): Promise<PlanCheckResult> => {
++      const outcome = await requestReview(() =>
++        wrapped(
++          http.post<{ data: PlanReview }>(`/trips/${tripId}/review/repeats`, {
++            entry_ids: entryIds,
++            itinerary_id: identity.itineraryId,
++            revision: identity.revision,
++          }),
++        ),
++      );
++      if (identity.scope !== entitlementScope) throw new PlanScopeChanged();
++      if ('stale' in outcome || !reviewMatches(outcome.review, identity)) throw new PlanIdentityMismatch(false);
++
++      return { review: outcome.review, identity };
++    },
++    onSuccess: (result) => {
++      client.setQueryData(
++        keys.planCheck(result.identity.tripId, result.identity.itineraryId, result.identity.revision),
++        result,
++      );
++    },
++    onError: () => {
+       void client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') });
+       void client.invalidateQueries({ queryKey: ['plan-check'] });
+     },
+=== mobile/src/api/planCheck.ts
+/**
+ * The Plan screen's assessment, and the one rule for whether it may be shown.
+ *
+ * An assessment describes one schedule: a trip, one of its itineraries, and an
+ * edit revision of that itinerary, read by one signed-in account. The screen
+ * renders whatever the query hands it, so a correct cache key is not enough on
+ * its own — a response that was in flight when the plan changed, or when the
+ * traveller signed out, still arrives. Every surface (banner, timeline rows,
+ * the review sheet and the answer to "Keep all visits") goes through
+ * `matchesPlanIdentity` before it shows advice.
+ *
+ * This file has no runtime imports so it can be exercised directly in tests.
+ */
+
+export type PlanReviewStatus = 'complete' | 'partial' | 'failed' | 'no_plan';
+
+export type PlanReviewIssue = {
+  entry_id: string;
+  experience_id: string | null;
+  title: string;
+  date: string;
+  reason: string;
+  severity: string;
+  message: string;
+  evidence: Record<string, unknown> | null;
+  acknowledge_required: boolean;
+  alternatives: { action: string; label: string }[];
+};
+
+export type PlanReview = {
+  /** Absent from servers that predate it; see `reviewStatus`. */
+  status?: PlanReviewStatus;
+  checked_at: string;
+  coverage: 'complete' | 'partial';
+  issues: PlanReviewIssue[];
+  summary: string;
+  all_clear: boolean;
+  entries_checked?: number;
+  unverified?: { entry_id: string; title: string; reason: string }[];
+  trip_id?: string;
+  revision?: number | null;
+  itinerary_id?: string | null;
+  timing_issue_count?: number;
+  repeat_issue_count?: number;
+  affected_visit_count?: number;
+  retryable?: boolean;
+  error_id?: string;
+};
+
+/** What the screen is displaying, captured when a request is made. */
+export type PlanIdentity = {
+  scope: number;
+  tripId: string;
+  itineraryId: string;
+  revision: number;
+};
+
+/** An assessment together with the identity it was requested for. */
+export type PlanCheckResult = {
+  review: PlanReview;
+  identity: PlanIdentity;
+};
+
+/** Thrown when the server answered for a different schedule than the one asked about. */
+export class PlanIdentityMismatch extends Error {
+  readonly kind = 'plan_identity_mismatch';
+
+  constructor(
+    /** True once the automatic refresh has already been spent for this identity. */
+    readonly exhausted: boolean,
+  ) {
+    super('This plan changed while it was being checked.');
+  }
+}
+
+/** Thrown when the account changed while the request was in flight. Never shown. */
+export class PlanScopeChanged extends Error {
+  readonly kind = 'plan_scope_changed';
+
+  constructor() {
+    super('The account changed while this plan was being checked.');
+  }
+}
+
+export function planIdentity(
+  scope: number,
+  tripId: string | null | undefined,
+  itineraryId: string | null | undefined,
+  revision: number | null | undefined,
+): PlanIdentity | null {
+  if (!tripId || !itineraryId || typeof revision !== 'number' || !Number.isFinite(revision)) return null;
+
+  return { scope, tripId, itineraryId, revision };
+}
+
+export function sameIdentity(a: PlanIdentity | null, b: PlanIdentity | null): boolean {
+  if (!a || !b) return false;
+
+  return (
+    a.scope === b.scope &&
+    a.tripId === b.tripId &&
+    a.itineraryId.toLowerCase() === b.itineraryId.toLowerCase() &&
+    a.revision === b.revision
+  );
+}
+
+/**
+ * Whether `review` describes the schedule `expected` names.
+ *
+ * Revision 0 is a real revision, so it is compared, never tested for truth.
+ * An answer with no itinerary id or no revision is unverified and does not
+ * match: a successful assessment that cannot say which plan it read is not
+ * shown. trip_id is checked whenever the server sends it; the request path
+ * already binds the trip, and servers before this change did not echo it.
+ */
+export function reviewMatches(review: PlanReview | null | undefined, expected: PlanIdentity | null): boolean {
+  if (!review || !expected) return false;
+  if (review.trip_id !== undefined && review.trip_id !== expected.tripId) return false;
+  if (typeof review.itinerary_id !== 'string') return false;
+  if (review.itinerary_id.toLowerCase() !== expected.itineraryId.toLowerCase()) return false;
+  if (typeof review.revision !== 'number') return false;
+
+  return review.revision === expected.revision;
+}
+
+/**
+ * The single check every surface uses: the result was requested for what the
+ * screen shows now (same account scope, trip, itinerary and revision), and the
+ * server's answer names that same schedule.
+ */
+export function matchesPlanIdentity(result: PlanCheckResult | null | undefined, current: PlanIdentity | null): boolean {
+  if (!result || !current) return false;
+
+  return sameIdentity(result.identity, current) && reviewMatches(result.review, current);
+}
+
+/**
+ * The status, falling back conservatively for servers that predate it.
+ *
+ * Failure is never inferred from zero issues or partial coverage: an old
+ * server's "did not finish" answer is shown as partial, whose summary already
+ * says nothing was marked clear.
+ */
+export function reviewStatus(review: PlanReview): PlanReviewStatus {
+  if (review.status === 'complete' || review.status === 'partial' || review.status === 'failed' || review.status === 'no_plan') {
+    return review.status;
+  }
+
+  return review.coverage === 'complete' ? 'complete' : 'partial';
+}
+
+/** A 409 stale_revision from the API, recognised without importing the HTTP client. */
+export function isStaleRevision(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const status = (error as { status?: unknown }).status;
+  const body = (error as { body?: unknown }).body;
+  const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined;
+
+  return status === 409 && code === 'stale_revision';
+}
+
+export type PlanCheckView =
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'failed'; retrying: boolean }
+  | { kind: 'refresh'; refreshing: boolean }
+  | { kind: 'result'; review: PlanReview; status: Exclude<PlanReviewStatus, 'failed'> };
+
+/**
+ * What the Plan screen may show, from the query's state.
+ *
+ * Order matters. An error outranks data, because React Query keeps the last
+ * success after a failed refetch and that success must not read as current.
+ * Data that does not match the displayed schedule is never returned as a
+ * result; while a refresh is under way it reads as "checking".
+ */
+export function planCheckView(input: {
+  current: PlanIdentity | null;
+  data: PlanCheckResult | undefined;
+  error: unknown;
+  isFetching: boolean;
+}): PlanCheckView {
+  const { current, data, error, isFetching } = input;
+
+  if (!current) return { kind: 'idle' };
+
+  if (error instanceof PlanScopeChanged) return { kind: 'checking' };
+  if (error instanceof PlanIdentityMismatch || isStaleRevision(error)) {
+    return error instanceof PlanIdentityMismatch && error.exhausted
+      ? { kind: 'refresh', refreshing: isFetching }
+      : { kind: 'checking' };
+  }
+  if (error) return { kind: 'failed', retrying: isFetching };
+
+  if (!data || !matchesPlanIdentity(data, current)) {
+    return { kind: 'checking' };
+  }
+
+  const status = reviewStatus(data.review);
+  if (status === 'failed') return { kind: 'failed', retrying: isFetching };
+
+  return { kind: 'result', review: data.review, status };
+}
+
+/**
+ * Bounds the automatic refresh after a mismatch to one per displayed identity.
+ *
+ * The first mismatch for an identity refreshes the trip and lets the query
+ * re-run for whatever identity the fresh read shows. A second mismatch for
+ * the same identity does not refresh again: the screen offers a manual
+ * refresh instead, so two clients editing at once cannot drive a loop.
+ */
+export class MismatchBudget {
+  private spent = new Set<string>();
+
+  private key(identity: PlanIdentity): string {
+    return `${identity.scope}|${identity.tripId}|${identity.itineraryId.toLowerCase()}|${identity.revision}`;
+  }
+
+  /** True if an automatic refresh may run now; spends it. */
+  take(identity: PlanIdentity): boolean {
+    const key = this.key(identity);
+    if (this.spent.has(key)) return false;
+    this.spent.add(key);
+
+    return true;
+  }
+
+  /** A matching answer arrived: later changes may refresh once again. */
+  settle(identity: PlanIdentity): void {
+    this.spent.delete(this.key(identity));
+  }
+
+  /** The traveller asked to refresh: allow one more automatic attempt. */
+  reset(identity: PlanIdentity): void {
+    this.spent.delete(this.key(identity));
+  }
+}
+
+/** Issue messages for one timeline row, from a verified review only. */
+export function issuesForItem(review: PlanReview | undefined, itemId: string): string[] {
+  if (!review) return [];
+
+  return review.issues
+    .filter((issue) => {
+      if (issue.entry_id === itemId) return true;
+      const visits = Array.isArray(issue.evidence?.visits) ? (issue.evidence?.visits as { entry_id?: string }[]) : [];
+
+      return visits.some((visit) => visit.entry_id === itemId);
+    })
+    .map((issue) => issue.message);
+}
+=== mobile/tests/browser/plan-check.spec.ts
+import { expect, test, type Page, type Route } from '@playwright/test';
+
+/*
+ * PR #97 follow-up, FIX01 and FIX02, in the exported web build.
+ *
+ * ROUTE MOCKS. Every API answer here is scripted, so these prove what the
+ * Plan screen does with a given sequence of answers: ordering, delays, 409s,
+ * 503s and dropped connections that a seeded API cannot produce on demand.
+ * They do not prove the API's behaviour; CommercialReadinessTest covers that
+ * against a real database.
+ */
+
+const SESSION_KEY = 'experience.session';
+const GUEST_TOKEN_KEY = 'experience.guest_token';
+
+const destination = {
+  id: '33333333-3333-4333-8333-333333333333',
+  slug: 'bangkok',
+  name: 'Bangkok',
+  country: 'Thailand',
+  timezone: 'Asia/Bangkok',
+  currency: 'THB',
+  lat: 13.7563,
+  lng: 100.5018,
+  summary: 'Bangkok',
+  hero_image_url: null,
+  hero_image_attribution: null,
+  coverage_status: 'ready',
+};
+
+const journey = {
+  id: 'journey-bkk',
+  title: null,
+  reason: 'holiday',
+  reason_label: 'Holiday',
+  destination,
+  starts_on: '2026-12-25',
+  ends_on: '2026-12-26',
+  adults: 1,
+  children: 0,
+  child_ages: [],
+  familiarity: 'first_time',
+  daily_budget_minor: null,
+  currency: 'THB',
+  mission_text: null,
+  mission_goals: [],
+  must_do: [],
+  avoid: [],
+  accessibility_mode: false,
+  anchors: [],
+};
+
+const entitled = {
+  can_use: true,
+  tester: false,
+  state: 'active',
+  paid_until: '2027-01-09T00:00:00Z',
+  auto_renew: true,
+  pause_resumes_at: null,
+  store: null,
+};
+
+type Plan = { itineraryId: string; revision: number };
+type Reply = { status: number; body?: unknown; delay?: number } | 'abort';
+
+const cors = { 'access-control-allow-origin': '*', 'content-type': 'application/json' };
+
+/** The stop on screen is named for its schedule, so the test can see which one is displayed. */
+const stopTitle = (plan: Plan) => `Temple ${plan.itineraryId} r${plan.revision}`;
+const warning = (plan: Plan) => `Warning for ${plan.itineraryId} r${plan.revision}`;
+
+function tripBody(plan: Plan) {
+  return {
+    data: {
+      id: 'trip-bkk',
+      title: 'Bangkok',
+      status: 'planning',
+      journey_id: journey.id,
+      itinerary: {
+        id: plan.itineraryId,
+        version: 1,
+        edit_revision: plan.revision,
+        is_current: true,
+        generated_at: '2026-12-19T00:00:00Z',
+        engine_version: 'test',
+        objective_value: 1,
+        days: [
+          {
+            id: `day-${plan.itineraryId}`,
+            date: '2026-12-25',
+            summary: null,
+            stop_count: 1,
+            experience_count: 1,
+            count_label: '1 stop',
+            items: [
+              {
+                id: `temple-${plan.itineraryId}`,
+                kind: 'experience',
+                title: stopTitle(plan),
+                starts_at: '2026-12-25T17:39:00+07:00',
+                ends_at: '2026-12-25T18:39:00+07:00',
+                travel_minutes_from_previous: 0,
+                travel_mode: null,
+                locked: false,
+                score: 80,
+                reason: null,
+                experience: { id: 'temple-exp', title: stopTitle(plan), image_url: null, lat: 13.75, lng: 100.49 },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+}
+
+function reviewBody(plan: Plan, overrides: Record<string, unknown> = {}) {
+  return {
+    data: {
+      status: 'partial',
+      checked_at: '2026-12-22T10:00:00+07:00',
+      coverage: 'partial',
+      issues: [
+        {
+          entry_id: `temple-${plan.itineraryId}`,
+          experience_id: 'temple-exp',
+          title: stopTitle(plan),
+          date: '2026-12-25',
+          reason: 'outside_hours',
+          severity: 'error',
+          message: warning(plan),
+          evidence: {},
+          acknowledge_required: false,
+          alternatives: [],
+        },
+      ],
+      summary: `Summary for ${plan.itineraryId} r${plan.revision}`,
+      all_clear: false,
+      trip_id: 'trip-bkk',
+      itinerary_id: plan.itineraryId,
+      revision: plan.revision,
+      timing_issue_count: 1,
+      repeat_issue_count: 0,
+      writes: 0,
+      retryable: false,
+      ...overrides,
+    },
+  };
+}
+
+const failedBody = (plan: Plan) =>
+  reviewBody(plan, {
+    status: 'failed',
+    issues: [],
+    summary: 'The plan check did not finish. Nothing was marked as clear.',
+    entries_checked: 0,
+    retryable: true,
+    error_id: '00000000-0000-4000-8000-000000000001',
+    timing_issue_count: 0,
+  });
+
+const stale = (plan: Plan): Reply => ({
+  status: 409,
+  body: { code: 'stale_revision', message: 'The plan changed. Refresh and try again.', revision: plan.revision, itinerary_id: plan.itineraryId },
+});
+
+type Counts = { trip: number; review: number; writes: string[] };
+
+/**
+ * Boot the Plan screen with scripted trip and review answers. Each handler is
+ * called with the 1-based call number for its endpoint.
+ */
+async function mount(
+  page: Page,
+  handlers: {
+    trip: (n: number) => Reply;
+    review: (n: number, asked: Plan | null) => Reply;
+  },
+): Promise<Counts> {
+  const counts: Counts = { trip: 0, review: 0, writes: [] };
+
+  await page.addInitScript(
+    ([sessionKey, guestKey, value]) => {
+      window.localStorage.setItem(sessionKey, value);
+      window.localStorage.setItem(guestKey, 'guest-plan-check');
+    },
+    [
+      SESSION_KEY,
+      GUEST_TOKEN_KEY,
+      JSON.stringify({
+        destinationSlug: 'bangkok',
+        destinationId: destination.id,
+        destinationName: 'Bangkok',
+        destinationTimezone: 'Asia/Bangkok',
+        destinationImportId: null,
+        journeyId: journey.id,
+        tripId: 'trip-bkk',
+        coords: null,
+        coordsAt: null,
+        locationPrecision: 'precise',
+        locationSource: 'destination',
+        onboarded: true,
+      }),
+    ] as const,
+  );
+
+  const reply = async (route: Route, answer: Reply) => {
+    if (answer === 'abort') {
+      await route.abort('internetdisconnected');
+      return;
+    }
+    if (answer.delay) await new Promise((resolve) => setTimeout(resolve, answer.delay));
+    await route.fulfill({ status: answer.status, headers: cors, body: JSON.stringify(answer.body ?? {}) });
+  };
+
+  await page.route('**/api/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const method = request.method();
+
+    if (method === 'OPTIONS') {
+      await route.fulfill({
+        status: 204,
+        headers: {
+          'access-control-allow-origin': '*',
+          'access-control-allow-headers': '*',
+          'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
+        },
+      });
+      return;
+    }
+
+    if (method !== 'GET' && /\/(trips|itinerary-items)\//.test(url.pathname)) {
+      counts.writes.push(`${method} ${url.pathname}`);
+    }
+
+    if (url.pathname.endsWith('/billing/entitlement')) {
+      await route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ data: entitled }) });
+      return;
+    }
+    if (url.pathname.includes('/journeys/')) {
+      await route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ data: journey }) });
+      return;
+    }
+    if (url.pathname.endsWith('/trips/trip-bkk/review') && method === 'GET') {
+      counts.review += 1;
+      const itinerary = url.searchParams.get('itinerary_id');
+      const revision = url.searchParams.get('revision');
+      const asked = itinerary !== null && revision !== null ? { itineraryId: itinerary, revision: Number(revision) } : null;
+      await reply(route, handlers.review(counts.review, asked));
+      return;
+    }
+    if (url.pathname.endsWith('/trips/trip-bkk') && method === 'GET') {
+      counts.trip += 1;
+      await reply(route, handlers.trip(counts.trip));
+      return;
+    }
+
+    await route.fulfill({ status: 200, headers: cors, body: JSON.stringify({ data: [] }) });
+  });
+
+  return counts;
+}
+
+const ok = (body: unknown, delay = 0): Reply => ({ status: 200, body, delay });
+
+/* ── FIX01 ─────────────────────────────────────────────────────────────── */
+
+for (const server of ['echoes the newer plan', 'answers 409 stale_revision'] as const) {
+  test(`FIX01 a delayed check for revision 10 never shows advice beside the wrong rows (server ${server})`, async ({ page }) => {
+    const r10 = { itineraryId: 'itin-1', revision: 10 };
+    const r11 = { itineraryId: 'itin-1', revision: 11 };
+
+    const counts = await mount(page, {
+      /* The second trip read is slow, leaving a window in which the screen
+         still shows revision 10 and holds an answer about revision 11. */
+      trip: (n) => (n === 1 ? ok(tripBody(r10)) : ok(tripBody(r11), 1500)),
+      review: (_n, asked) =>
+        asked?.revision === 10
+          ? server === 'answers 409 stale_revision'
+            ? { ...(stale(r11) as object), delay: 600 } as Reply
+            : ok(reviewBody(r11), 600)
+          : ok(reviewBody(r11)),
+    });
+
+    await page.goto('/trip');
+    await expect(page.getByText(stopTitle(r10))).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('Checking this plan…')).toBeVisible();
+
+    /* Inside the window: old rows, no advice from the newer plan. */
+    await expect.poll(() => counts.trip, { timeout: 10_000 }).toBe(2);
+    await expect(page.getByText(stopTitle(r10))).toBeVisible();
+    await expect(page.getByText(warning(r11))).toHaveCount(0);
+    await expect(page.getByText(`Summary for ${r11.itineraryId} r11`)).toHaveCount(0);
+
+    /* After the refresh: the matching answer, once. */
+    await expect(page.getByText(stopTitle(r11))).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(warning(r11))).toBeVisible();
+    await expect(page.getByText(stopTitle(r10))).toHaveCount(0);
+    await page.waitForTimeout(1000);
+    expect(counts.review).toBe(2);
+    expect(counts.trip).toBe(2);
+    expect(counts.writes).toEqual([]);
+  });
+}
+
+test('FIX01 a replacement itinerary at the same revision is not mistaken for the old one', async ({ page }) => {
+  const old = { itineraryId: 'itin-1', revision: 10 };
+  const replacement = { itineraryId: 'itin-2', revision: 10 };
+
+  const counts = await mount(page, {
+    trip: (n) => (n === 1 ? ok(tripBody(old)) : ok(tripBody(replacement), 1200)),
+    review: () => ok(reviewBody(replacement)),
+  });
+
+  await page.goto('/trip');
+  await expect(page.getByText(stopTitle(old))).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => counts.trip, { timeout: 10_000 }).toBe(2);
+  await expect(page.getByText(warning(replacement))).toHaveCount(0);
+
+  await expect(page.getByText(stopTitle(replacement))).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(warning(replacement))).toBeVisible();
+  expect(counts.review).toBe(2);
+  expect(counts.writes).toEqual([]);
+});
+
+test('FIX01 revision zero is shown when it matches', async ({ page }) => {
+  const zero = { itineraryId: 'itin-0', revision: 0 };
+  const counts = await mount(page, { trip: () => ok(tripBody(zero)), review: () => ok(reviewBody(zero)) });
+
+  await page.goto('/trip');
+  await expect(page.getByText(warning(zero))).toBeVisible({ timeout: 15_000 });
+  expect(counts.review).toBe(1);
+  expect(counts.trip).toBe(1);
+});
+
+test('FIX01 a mismatch that persists stops after one refresh and recovers on request', async ({ page }) => {
+  const shown = { itineraryId: 'itin-1', revision: 10 };
+  const elsewhere = { itineraryId: 'itin-1', revision: 11 };
+  let consistent = false;
+
+  const counts = await mount(page, {
+    trip: () => ok(tripBody(shown)),
+    review: () => ok(reviewBody(consistent ? shown : elsewhere)),
+  });
+
+  await page.goto('/trip');
+  await expect(page.getByText('Refresh plan check')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(warning(elsewhere))).toHaveCount(0);
+  await expect(page.getByText(warning(shown))).toHaveCount(0);
+
+  /* Bounded: one trip re-read, one repeat question, then it waits. */
+  expect(counts.review).toBe(2);
+  expect(counts.trip).toBe(2);
+  await page.waitForTimeout(2000);
+  expect(counts.review).toBe(2);
+  expect(counts.trip).toBe(2);
+
+  consistent = true;
+  await page.getByText('Refresh plan check').click();
+  await expect(page.getByText(warning(shown))).toBeVisible({ timeout: 10_000 });
+  expect(counts.review).toBe(3);
+  expect(counts.writes).toEqual([]);
+});
+
+test('FIX01 an interrupted trip refresh ends in the recoverable state, not stale advice', async ({ page }) => {
+  const shown = { itineraryId: 'itin-1', revision: 10 };
+  const elsewhere = { itineraryId: 'itin-1', revision: 11 };
+
+  const counts = await mount(page, {
+    trip: (n) => (n === 2 ? 'abort' : ok(tripBody(shown))),
+    review: (n) => ok(reviewBody(n <= 2 ? elsewhere : shown)),
+  });
+
+  await page.goto('/trip');
+  await expect(page.getByText('Refresh plan check')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(stopTitle(shown))).toBeVisible();
+  await expect(page.getByText(warning(elsewhere))).toHaveCount(0);
+
+  await page.getByText('Refresh plan check').click();
+  await expect(page.getByText(warning(shown))).toBeVisible({ timeout: 10_000 });
+  expect(counts.writes).toEqual([]);
+});
+
+/* ── FIX02 ─────────────────────────────────────────────────────────────── */
+
+test('FIX02 a failed result over HTTP 200 offers retry, sends one request per tap, and recovers', async ({ page }) => {
+  const plan = { itineraryId: 'itin-1', revision: 3 };
+  const counts = await mount(page, {
+    trip: () => ok(tripBody(plan)),
+    review: (n) => (n === 1 ? ok(failedBody(plan)) : ok(reviewBody(plan), 3000)),
+  });
+
+  await page.goto('/trip');
+  const retry = page.getByText('Try the check again');
+  await expect(retry).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("We couldn't check this plan, so nothing is marked as clear. Your plan is unchanged.")).toBeVisible();
+  await expect(page.getByText('No conflicts found')).toHaveCount(0);
+  await expect(page.getByText(stopTitle(plan))).toBeVisible();
+
+  await retry.click();
+  /* While the retry is in flight the button reports progress and ignores taps. */
+  await expect(page.getByText('Checking this plan again…')).toBeVisible();
+  const busy = page.getByRole('button').filter({ has: page.getByRole('progressbar') });
+  await expect(busy).toBeVisible();
+  await expect(busy).toBeDisabled();
+  await busy.click({ force: true, timeout: 1000 }).catch(() => undefined);
+  await busy.click({ force: true, timeout: 1000 }).catch(() => undefined);
+
+  await expect(page.getByText(warning(plan))).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('Try the check again')).toHaveCount(0);
+  expect(counts.review).toBe(2);
+  expect(counts.writes).toEqual([]);
+});
+
+test('FIX02 an HTTP 503 offers retry and recovers', async ({ page }) => {
+  const plan = { itineraryId: 'itin-1', revision: 3 };
+  const counts = await mount(page, {
+    trip: () => ok(tripBody(plan)),
+    review: (n) => (n <= 2 ? { status: 503, body: { message: 'Service Unavailable' } } : ok(reviewBody(plan))),
+  });
+
+  await page.goto('/trip');
+  await expect(page.getByText('Try the check again')).toBeVisible({ timeout: 20_000 });
+  /* One automatic retry for a server error, as for every other query. */
+  expect(counts.review).toBe(2);
+
+  await page.getByText('Try the check again').click();
+  await expect(page.getByText(warning(plan))).toBeVisible({ timeout: 10_000 });
+  expect(counts.review).toBe(3);
+  expect(counts.writes).toEqual([]);
+});
+
+test('FIX02 offline offers retry and recovers', async ({ page }) => {
+  const plan = { itineraryId: 'itin-1', revision: 3 };
+  const counts = await mount(page, {
+    trip: () => ok(tripBody(plan)),
+    review: (n) => (n <= 2 ? 'abort' : ok(reviewBody(plan))),
+  });
+
+  await page.goto('/trip');
+  await expect(page.getByText('Try the check again')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(stopTitle(plan))).toBeVisible();
+
+  await page.getByText('Try the check again').click();
+  await expect(page.getByText(warning(plan))).toBeVisible({ timeout: 10_000 });
+  expect(counts.writes).toEqual([]);
+});
+
+test('FIX02 partial with issues, partial without issues and complete stay distinct', async ({ page }) => {
+  const plan = { itineraryId: 'itin-1', revision: 4 };
+  let answer: unknown = reviewBody(plan);
+
+  await mount(page, { trip: () => ok(tripBody(plan)), review: () => ok(answer) });
+
+  await page.goto('/trip');
+  await expect(page.getByText(warning(plan))).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(`Summary for itin-1 r4`)).toBeVisible();
+
+  answer = reviewBody(plan, {
+    issues: [],
+    summary: 'Checked with incomplete opening-hours coverage. Some stops could not be verified.',
+    timing_issue_count: 0,
+  });
+  await page.reload();
+  await expect(page.getByText('Checked with incomplete opening-hours coverage. Some stops could not be verified.')).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByText('No conflicts found')).toHaveCount(0);
+  await expect(page.getByText('Try the check again')).toHaveCount(0);
+
+  answer = reviewBody(plan, {
+    status: 'complete',
+    coverage: 'complete',
+    issues: [],
+    all_clear: true,
+    summary: 'No conflicts found on the latest saved plan.',
+    timing_issue_count: 0,
+  });
+  await page.reload();
+  await expect(page.getByText('No conflicts found on the latest saved plan.')).toBeVisible({ timeout: 15_000 });
+});
+=== mobile/tests/browser/plan-check-identity.spec.ts
+import { expect, test } from '@playwright/test';
+
+import {
+  MismatchBudget,
+  PlanIdentityMismatch,
+  PlanScopeChanged,
+  issuesForItem,
+  matchesPlanIdentity,
+  planCheckView,
+  planIdentity,
+  reviewMatches,
+  reviewStatus,
+  type PlanCheckResult,
+  type PlanReview,
+} from '../../src/api/planCheck';
+
+/*
+ * PR #97 follow-up, FIX01 and FIX02: the identity rule and view state the Plan
+ * screen relies on, exercised directly. These run in Node, not the browser,
+ * and need no API. They pin the cases a browser race cannot reach reliably:
+ * an account switch mid-request and a failed refetch after an earlier success.
+ */
+
+const review = (overrides: Partial<PlanReview> = {}): PlanReview => ({
+  status: 'complete',
+  checked_at: '2026-12-22T10:00:00+07:00',
+  coverage: 'complete',
+  issues: [],
+  summary: 'No conflicts found on the latest saved plan.',
+  all_clear: true,
+  trip_id: 'trip-1',
+  itinerary_id: 'itin-1',
+  revision: 10,
+  ...overrides,
+});
+
+const shown = planIdentity(1, 'trip-1', 'itin-1', 10)!;
+const result = (r: PlanReview, identity = shown): PlanCheckResult => ({ review: r, identity });
+
+test.describe('plan check identity (unit)', () => {
+  test('matches only the displayed trip, itinerary and revision', () => {
+    expect(matchesPlanIdentity(result(review()), shown)).toBe(true);
+    expect(matchesPlanIdentity(result(review({ revision: 11 })), shown)).toBe(false);
+    expect(matchesPlanIdentity(result(review({ itinerary_id: 'itin-2' })), shown)).toBe(false);
+    expect(matchesPlanIdentity(result(review({ trip_id: 'trip-2' })), shown)).toBe(false);
+  });
+
+  test('revision zero is compared, not treated as missing', () => {
+    const zero = planIdentity(1, 'trip-1', 'itin-1', 0)!;
+    expect(zero).not.toBeNull();
+    expect(reviewMatches(review({ revision: 0 }), zero)).toBe(true);
+    expect(reviewMatches(review({ revision: 1 }), zero)).toBe(false);
+    expect(reviewMatches(review({ revision: 0 }), shown)).toBe(false);
+  });
+
+  test('an answer without itinerary or revision is unverified', () => {
+    expect(reviewMatches(review({ itinerary_id: undefined }), shown)).toBe(false);
+    expect(reviewMatches(review({ revision: undefined }), shown)).toBe(false);
+    expect(reviewMatches(review({ revision: null }), shown)).toBe(false);
+    expect(planIdentity(1, 'trip-1', 'itin-1', undefined)).toBeNull();
+  });
+
+  test('a response requested under another account scope never renders', () => {
+    const signedOut = planIdentity(2, 'trip-1', 'itin-1', 10)!;
+    const late = result(review({ issues: [issue('temple', 'Old account warning')] }), shown);
+
+    expect(matchesPlanIdentity(late, signedOut)).toBe(false);
+    expect(planCheckView({ current: signedOut, data: late, error: null, isFetching: false }).kind).toBe('checking');
+    expect(planCheckView({ current: signedOut, data: late, error: new PlanScopeChanged(), isFetching: false }).kind).toBe('checking');
+  });
+
+  test('an error outranks an earlier success, so an old all-clear is not shown', () => {
+    const earlier = result(review());
+    const view = planCheckView({ current: shown, data: earlier, error: new Error('503'), isFetching: false });
+    expect(view).toEqual({ kind: 'failed', retrying: false });
+    expect(planCheckView({ current: shown, data: earlier, error: new Error('503'), isFetching: true })).toEqual({
+      kind: 'failed',
+      retrying: true,
+    });
+  });
+
+  test('a failed domain result is a failure, never a result', () => {
+    const failed = result(review({ status: 'failed', all_clear: false, coverage: 'partial', summary: 'The plan check did not finish.' }));
+    expect(planCheckView({ current: shown, data: failed, error: null, isFetching: false }).kind).toBe('failed');
+  });
+
+  test('failure is never inferred from zero issues or partial coverage', () => {
+    expect(reviewStatus(review({ status: undefined, coverage: 'partial', all_clear: false, entries_checked: 0 }))).toBe('partial');
+    expect(reviewStatus(review({ status: undefined, coverage: 'complete' }))).toBe('complete');
+  });
+
+  test('a partial result keeps its known conflicts', () => {
+    const partial = review({
+      status: 'partial',
+      coverage: 'partial',
+      all_clear: false,
+      issues: [issue('temple', 'Outside recorded opening hours')],
+    });
+    const view = planCheckView({ current: shown, data: result(partial), error: null, isFetching: false });
+    expect(view.kind).toBe('result');
+    expect(view.kind === 'result' && view.status).toBe('partial');
+    expect(issuesForItem(view.kind === 'result' ? view.review : undefined, 'temple')).toEqual(['Outside recorded opening hours']);
+  });
+
+  test('a mismatch reads as checking until the single refresh is spent', () => {
+    expect(planCheckView({ current: shown, data: undefined, error: new PlanIdentityMismatch(false), isFetching: false }).kind).toBe(
+      'checking',
+    );
+    expect(planCheckView({ current: shown, data: undefined, error: new PlanIdentityMismatch(true), isFetching: false }).kind).toBe(
+      'refresh',
+    );
+    expect(planCheckView({ current: shown, data: undefined, error: { status: 409, body: { code: 'stale_revision' } }, isFetching: false }).kind).toBe(
+      'checking',
+    );
+  });
+
+  test('the automatic refresh is bounded to one per identity', () => {
+    const budget = new MismatchBudget();
+    expect(budget.take(shown)).toBe(true);
+    expect(budget.take(shown)).toBe(false);
+    expect(budget.take(planIdentity(1, 'trip-1', 'itin-1', 11)!)).toBe(true);
+    budget.reset(shown);
+    expect(budget.take(shown)).toBe(true);
+    budget.settle(shown);
+    expect(budget.take(shown)).toBe(true);
+  });
+
+  test('rows get no warnings from an unverified review', () => {
+    expect(issuesForItem(undefined, 'temple')).toEqual([]);
+  });
+});
+
+function issue(entryId: string, message: string) {
+  return {
+    entry_id: entryId,
+    experience_id: `${entryId}-exp`,
+    title: entryId,
+    date: '2026-12-25',
+    reason: 'outside_hours',
+    severity: 'error',
+    message,
+    evidence: {},
+    acknowledge_required: false,
+    alternatives: [],
+  };
+}
