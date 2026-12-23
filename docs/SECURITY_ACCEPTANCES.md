@@ -32,7 +32,14 @@ release yet depends on a fixed version, and the code is only loaded from
 `react-native-svg/css`, which the app does not import. `css-what` 8 is
 ESM-only while `css-select` 5 `require`s it: before adopting `SvgCss`/`SvgXml`,
 check it under Jest and the EAS build image's Node, and drop the override once
-`react-native-svg` depends on a fixed `css-select`. None of those are
+`react-native-svg` depends on a fixed `css-select`. On 23 December 2026 six
+`domutils` advisories through the same `react-native-svg` → `css-select@5`
+path (`GHSA-42h4-gpjh-8xhf`, `GHSA-67qx-9g9r-35qr` high; `GHSA-qx47-vpjg-465w`,
+`GHSA-f3vc-4w2g-4762`, `GHSA-5pwf-qwq7-cwxj`, `GHSA-pvqx-4ghw-x6gp` moderate)
+were fixed the same way, by locking `domutils` 4.1.2 via override. `domutils` 4
+is also ESM-only while `css-select` 5 `require`s it; `require()` of it works
+on Node 22 (CI) and the web and iOS exports build, and the same `SvgCss` /
+`SvgXml` check and override removal apply. None of those are
 accepted. The baseline is:
 
 | Advisory | Severity | Dependency path | Decision |
