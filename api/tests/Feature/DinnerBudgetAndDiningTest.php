@@ -9,6 +9,7 @@ use App\Domains\Bookings\Models\BookingItem;
 use App\Domains\Destinations\Models\Destination;
 use App\Domains\Experiences\Models\Experience;
 use App\Domains\Identity\Models\GuestSession;
+use App\Domains\Journeys\Models\Journey;
 use App\Domains\Shared\ValueObjects\Actor;
 use App\Domains\Trips\Models\Itinerary;
 use App\Domains\Trips\Models\ItineraryItem;
@@ -403,6 +404,25 @@ class DinnerBudgetAndDiningTest extends TestCase
         $this->assertFalse($goal['evidence']['romantic_evidence']);
     }
 
+    /** DIN05: a stated romantic goal moves the dinner choice towards the romantic place. */
+    public function test_din05_romantic_goal_prefers_the_romantic_restaurant(): void
+    {
+        $city = $this->destination();
+        /* Without romance asked for, the busier, more distinctive diner ranks first. */
+        $plain = $this->restaurant($city, ['title' => 'Bright Canteen', 'romance_score' => 30, 'uniqueness' => 80]);
+        $romantic = $this->restaurant($city, ['title' => 'Candlelit Room', 'romance_score' => 95, 'uniqueness' => 70]);
+
+        [$guest, $trip] = $this->tripFor($city);
+        $this->assertSame($plain->id, $this->dinner($this->generate($guest, $trip))?->experience_id, 'Baseline: no romance asked for.');
+
+        [$guest, $trip] = $this->tripFor($city, ['mission_goals' => [
+            ['goal' => 'romantic', 'weight' => 0.9],
+            ['goal' => 'memorable_dining', 'weight' => 0.9],
+        ]]);
+        $this->assertSame($romantic->id, $this->dinner($this->generate($guest, $trip))?->experience_id);
+        $this->assertSame('met', $this->goal($guest, $trip, 'memorable_dining')['status']);
+    }
+
     /** Unknown hours: never offered as a dinner; the goal is unmet, not met. */
     public function test_din_unknown_opening_hours_are_not_offered_for_dinner(): void
     {
@@ -452,7 +472,7 @@ class DinnerBudgetAndDiningTest extends TestCase
         ], $attributes));
     }
 
-    /** @return array{0: GuestSession, 1: Trip, 2: \App\Domains\Journeys\Models\Journey} */
+    /** @return array{0: GuestSession, 1: Trip, 2: Journey} */
     private function tripFor(Destination $city, array $attributes = []): array
     {
         $guest = GuestSession::create(['token' => Str::random(40)]);

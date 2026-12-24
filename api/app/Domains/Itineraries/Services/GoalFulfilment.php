@@ -10,6 +10,7 @@ use App\Domains\Itineraries\Support\DiningEligibility;
 use App\Domains\Itineraries\Support\PriceStatus;
 use App\Domains\Journeys\Models\Journey;
 use App\Domains\Trips\Models\Itinerary;
+use App\Domains\Trips\Models\ItineraryItem;
 use Carbon\CarbonImmutable;
 
 /**
@@ -146,6 +147,11 @@ final class GoalFulfilment
             $out[] = $budget;
         }
 
+        $ages = $this->childAgeAssessment($stops, $journey);
+        if ($ages !== null) {
+            $out[] = $ages;
+        }
+
         return $out;
     }
 
@@ -208,6 +214,55 @@ final class GoalFulfilment
             'evidence' => array_filter(['dinner_blocks' => $placeholders, 'reason' => $reason], fn ($v) => $v !== null),
             'message' => $message,
         ];
+    }
+
+    /**
+     * With child ages given, a stop is suitable only if the venue states an
+     * age limit the youngest child meets. Venues that state none are named
+     * as unknown rather than assumed suitable. The ages themselves are not
+     * repeated in the evidence.
+     *
+     * @param  list<array{item: ItineraryItem, starts: CarbonImmutable, ends: CarbonImmutable}>  $stops
+     */
+    private function childAgeAssessment(array $stops, Journey $journey): ?array
+    {
+        $youngest = $journey->youngestChildAge();
+        if ($youngest === null || $stops === []) {
+            return null;
+        }
+
+        $unknown = [];
+        $tooYoung = [];
+        foreach ($stops as $s) {
+            $minimum = $s['item']->experience->child_min_age;
+            if ($minimum === null) {
+                $unknown[] = $s['item']->title;
+            } elseif ((int) $minimum > $youngest) {
+                $tooYoung[] = $s['item']->title;
+            }
+        }
+        $unknown = array_values(array_unique($unknown));
+
+        return match (true) {
+            $tooYoung !== [] => [
+                'goal' => 'child_age_suitability',
+                'status' => 'unmet',
+                'evidence' => ['age_restricted' => array_values(array_unique($tooYoung))],
+                'message' => sprintf('%s states a minimum age your youngest child does not meet.', implode(', ', array_unique($tooYoung))),
+            ],
+            $unknown !== [] => [
+                'goal' => 'child_age_suitability',
+                'status' => 'unverified',
+                'evidence' => ['no_stated_age_limit' => $unknown],
+                'message' => sprintf('%s %s not state an age limit, so check %s your children before you go.', implode(', ', $unknown), count($unknown) === 1 ? 'does' : 'do', count($unknown) === 1 ? 'it suits' : 'they suit'),
+            ],
+            default => [
+                'goal' => 'child_age_suitability',
+                'status' => 'met',
+                'evidence' => [],
+                'message' => 'Every stop states an age limit your children meet.',
+            ],
+        };
     }
 
     /**
