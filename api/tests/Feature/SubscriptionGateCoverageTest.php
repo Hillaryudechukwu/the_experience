@@ -57,6 +57,7 @@ class SubscriptionGateCoverageTest extends TestCase
         'api/trips',
         'api/trips/{trip}',
         'api/trips/{trip}/generate-itinerary',
+        'api/trips/{trip}/generation-operations/{operation}',
         'api/trips/{trip}/items',
         'api/trips/{trip}/itineraries/{itinerary}/accept',
         'api/trips/{trip}/replan',
