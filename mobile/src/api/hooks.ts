@@ -1223,39 +1223,52 @@ export function useBuildItinerary() {
       /* One operation id per intended build. A build whose answer was lost
          keeps its id, so tapping again replays it instead of building twice. */
       const intent = `${tripId}|${JSON.stringify(body)}`;
+      /* The same build asked for again while it is running joins it. */
+      const running = inFlightBuilds.get(intent);
+      if (running) return running;
+
       const operationId = pendingBuilds.get(intent) ?? newIdempotencyKey();
       pendingBuilds.set(intent, operationId);
 
-      try {
-        const outcome = await generateWithRecovery<Itinerary>({
-          operationId,
-          post: (id) =>
-            wrapped(
-              http.post<{ data: Itinerary }>(`/trips/${tripId}/generate-itinerary`, {
-                ...body,
-                operation_id: id,
-              }),
-            ),
-          /* Only the server's answer for this operation id counts as recovery. */
-          operationStatus: (id) =>
-            wrapped(
-              http.get<{ data: OperationStatus }>(
-                `/trips/${tripId}/generation-operations/${encodeURIComponent(id)}`,
+      const attempt = (async () => {
+        try {
+          const outcome = await generateWithRecovery<Itinerary>({
+            operationId,
+            post: (id) =>
+              wrapped(
+                http.post<{ data: Itinerary }>(`/trips/${tripId}/generate-itinerary`, {
+                  ...body,
+                  operation_id: id,
+                }),
               ),
-            ),
-        });
+            /* Only the server's answer for this operation id counts as recovery. */
+            operationStatus: (id) =>
+              wrapped(
+                http.get<{ data: OperationStatus }>(
+                  `/trips/${tripId}/generation-operations/${encodeURIComponent(id)}`,
+                ),
+              ),
+          });
 
-        pendingBuilds.delete(intent);
+          pendingBuilds.delete(intent);
 
-        if (outcome.kind === 'built') return outcome.result;
+          if (outcome.kind === 'built') return outcome.result;
 
-        /* The server confirmed this operation made that itinerary: show it. */
-        const trip = await wrapped(http.get<{ data: Trip }>(`/trips/${tripId}`));
-        return trip.itinerary?.id === outcome.itineraryId ? trip.itinerary : null;
-      } catch (error) {
-        /* An answer (not a lost response) ends the intent; the next tap is a new build. */
-        if (!isDroppedResponse(error) && !isStillRunning(error)) pendingBuilds.delete(intent);
-        throw error;
+          /* The server confirmed this operation made that itinerary: show it. */
+          const trip = await wrapped(http.get<{ data: Trip }>(`/trips/${tripId}`));
+          return trip.itinerary?.id === outcome.itineraryId ? trip.itinerary : null;
+        } catch (error) {
+          /* An answer (not a lost response) ends the intent; the next tap is a new build. */
+          if (!isDroppedResponse(error) && !isStillRunning(error)) pendingBuilds.delete(intent);
+          throw error;
+        }
+      })();
+
+      inFlightBuilds.set(intent, attempt);
+      try {
+        return await attempt;
+      } finally {
+        inFlightBuilds.delete(intent);
       }
     },
     onSuccess: (_result, { tripId }) => client.invalidateQueries({ queryKey: keys.trip(tripId) }),
@@ -1264,6 +1277,9 @@ export function useBuildItinerary() {
 
 /** Builds whose answer was lost, by trip and request, so a retry reuses the id. */
 const pendingBuilds = new Map<string, string>();
+
+/** Builds running now, by trip and request, so a repeated tap joins rather than repeats. */
+const inFlightBuilds = new Map<string, Promise<Itinerary | null>>();
 
 export type ReplanResult = {
   message: string;

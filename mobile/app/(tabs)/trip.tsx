@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
@@ -93,6 +93,9 @@ export default function TripScreen() {
   /* Creating the trip is part of the build, so a second tap during either
      request would create a second trip. */
   const building = createTrip.isPending || generate.isPending;
+  /* isPending updates on the next render, so a fast double tap would pass
+     the check twice. The ref is set before anything is awaited. */
+  const buildStarted = useRef(false);
   const slowBuild = useSlowFlag(building, SLOW_BUILD_AFTER_MS);
 
   const review = usePlanReview(session.tripId);
@@ -176,7 +179,8 @@ export default function TripScreen() {
 
   const build = async () => {
     /* The button is disabled while building; this also covers the Rebuild link. */
-    if (building) return;
+    if (building || buildStarted.current) return;
+    buildStarted.current = true;
 
     try {
       let tripId = session.tripId;
@@ -190,6 +194,8 @@ export default function TripScreen() {
       await generate.mutateAsync({ tripId });
     } catch (cause) {
       showAlert('Could not build the plan', cause instanceof Error ? cause.message : 'Try again.');
+    } finally {
+      buildStarted.current = false;
     }
   };
 

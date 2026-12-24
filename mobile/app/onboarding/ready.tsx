@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 
@@ -56,11 +56,13 @@ export default function Ready() {
   const [buildError, setBuildError] = useState<string | null>(null);
   const building = createTrip.isPending || buildItinerary.isPending;
   const slowBuild = useSlowFlag(building, SLOW_BUILD_AFTER_MS);
+  /* Set before anything is awaited: isPending lags a render behind a double tap. */
+  const buildStarted = useRef(false);
 
   /* The button promises a plan, so it builds one rather than opening an
      empty Plan tab that asks the same question again. */
   const build = async () => {
-    if (building) return;
+    if (building || buildStarted.current) return;
 
     if (!canUse) {
       router.replace('/paywall');
@@ -73,6 +75,7 @@ export default function Ready() {
     }
 
     setBuildError(null);
+    buildStarted.current = true;
 
     try {
       let tripId = session.tripId;
@@ -87,6 +90,8 @@ export default function Ready() {
       router.replace('/(tabs)/trip');
     } catch (cause) {
       setBuildError(cause instanceof Error ? cause.message : 'The plan did not build. Try again from Plan.');
+    } finally {
+      buildStarted.current = false;
     }
   };
 
