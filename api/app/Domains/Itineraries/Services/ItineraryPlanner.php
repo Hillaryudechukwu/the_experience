@@ -12,6 +12,9 @@ use App\Domains\Discovery\Services\ContextEngine;
 use App\Domains\ExternalSources\Contracts\RoutingProvider;
 use App\Domains\ExternalSources\DTO\TravelEstimate;
 use App\Domains\Itineraries\Exceptions\PlanNotPublished;
+use App\Domains\Itineraries\Support\DailyBudget;
+use App\Domains\Itineraries\Support\DiningEligibility;
+use App\Domains\Itineraries\Support\PartyCost;
 use App\Domains\Itineraries\Exceptions\StalePlan;
 use App\Domains\Places\Services\OpeningHours;
 use App\Domains\Journeys\Models\Journey;
@@ -28,6 +31,7 @@ use App\Domains\Trips\Models\ItineraryItem;
 use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
 use DomainException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -335,6 +339,8 @@ class ItineraryPlanner
             ]);
         }
 
+        $heldExperiences = $this->heldExperiences($booked);
+
         foreach ($booked as $booking) {
             $plan->add([
                 'kind' => ($booking['kind'] ?? 'anchor'),
@@ -350,6 +356,7 @@ class ItineraryPlanner
                 'travel_mode' => null,
                 'booking_id' => $booking['booking_id'] ?? null,
                 'meta' => ['booking_reference' => $booking['reference'] ?? null],
+                'dining' => ($e = $heldExperiences->get($booking['experience_id'] ?? '')) !== null && DiningEligibility::isEligible($e),
             ]);
         }
 
@@ -383,7 +390,7 @@ class ItineraryPlanner
         /* The last slot is kept for that place, until it turns out not to fit. */
         $reserveLast = $holding;
 
-        $budgetRemaining = $journey->daily_budget_minor;
+        $budget = $this->budgetAfterHeld(DailyBudget::forJourney($journey), $booked, $heldExperiences);
         $usedCategories = [];
         $consecutiveHighEnergy = 0;
 
@@ -408,7 +415,7 @@ class ItineraryPlanner
 
                 $best = $this->bestFor(
                     $pool,
-                    $baseContext->at($cursor, $position, $remaining, $budgetRemaining)
+                    $baseContext->at($cursor, $position, $remaining, $budget->remainingMinor)
                         ->withAnchor($this->anchorAfter($anchors, $cursor)),
                     $usedCategories,
                     $consecutiveHighEnergy,
@@ -416,6 +423,7 @@ class ItineraryPlanner
                     $remaining,
                     $holding ? $notBefore : null,
                     $onlyLater,
+                    $budget,
                 );
 
                 if ($best === null) {
@@ -452,7 +460,10 @@ class ItineraryPlanner
                     'reason' => $this->reasonFor($candidate, $baseContext),
                     'travel_minutes_from_previous' => $travelMinutes,
                     'travel_mode' => $candidate->travel?->mode,
-                    'meta' => ['is_food' => ($candidate->experience->interest_affinity['food'] ?? 0) >= 70],
+                    'meta' => [
+                        'is_food' => ($candidate->experience->interest_affinity['food'] ?? 0) >= 70,
+                        'price_status' => $budget->costOf($candidate->experience)->status->value,
+                    ],
                     'point' => $candidate->point,
                     'hours' => $candidate->openingHours,
                 ]);
@@ -465,9 +476,7 @@ class ItineraryPlanner
                 $usedCategories = array_merge($usedCategories, $candidate->categoryKeys);
                 $consecutiveHighEnergy = $candidate->experience->energy_level === 'high' ? $consecutiveHighEnergy + 1 : 0;
 
-                if ($candidate->experience->price_from_minor !== null && $budgetRemaining !== null) {
-                    $budgetRemaining = max(0, $budgetRemaining - $candidate->experience->price_from_minor * max(1, $journey->partySize()));
-                }
+                $budget = $budget->spend($budget->costOf($candidate->experience), 'visit:'.$candidate->experience->id.'|'.$start->getTimestamp());
 
                 $position = $candidate->point ?? $position;
                 $cursor = $end->addMinutes($gap);
@@ -475,17 +484,30 @@ class ItineraryPlanner
         }
 
         /* A dinner the traveller asked for is a named place, not a held hour. */
-        if (GoalFulfilment::wantsDinner($journey) && ! $plan->hasMeal('dinner')) {
-            $this->placeDinner($plan, $date, $journey, $pool, $baseContext, $gap);
+        $dinner = null;
+        if (GoalFulfilment::wantsDinner($journey)) {
+            $dinner = $this->placeDinner($plan, $date, $journey, $pool, $baseContext, $gap, $windows, $budget, $anchors);
+            if ($dinner['reason'] === 'placed') {
+                foreach ($plan->items as $item) {
+                    if (($item['dining'] ?? false) && $item['experience_id'] === $dinner['experience_id']) {
+                        $chosen = collect($pool)->first(fn (ExperienceCandidate $c) => $c->experience->id === $item['experience_id']);
+                        if ($chosen !== null) {
+                            $budget = $budget->spend($budget->costOf($chosen->experience), 'visit:'.$item['experience_id'].'|'.$item['starts_at']->getTimestamp());
+                        }
+                    }
+                }
+            }
         }
 
         $this->insertMeals($plan, $date, $journey);
-        $plan->diagnostics = [
+        $plan->diagnostics = array_filter([
             'free_windows' => array_map(fn (TimeWindow $w) => $w->toArray(), $windows),
             'anchors' => $anchors->count(),
             'pool_size' => count($pool),
             'max_items' => $maxItems,
-        ];
+            'dinner' => $dinner,
+            'budget' => $budget->isLimited() ? ['limit_minor' => $budget->limitMinor, 'remaining_minor' => $budget->remainingMinor, 'currency' => $budget->currency] : null,
+        ], fn ($v) => $v !== null);
 
         return $plan;
     }
@@ -504,6 +526,7 @@ class ItineraryPlanner
         TimeWindow $remaining,
         ?CarbonImmutable $laterNotBefore = null,
         bool $onlyLater = false,
+        ?DailyBudget $budget = null,
     ): ?array {
         $beam = (int) config('experience.itinerary.beam_width', 4);
         $energyLimit = (int) config('experience.itinerary.consecutive_high_energy_limit', 2);
@@ -512,6 +535,12 @@ class ItineraryPlanner
 
         foreach ($pool as $candidate) {
             if ($candidate->point === null) {
+                continue;
+            }
+
+            /* A known cost over what is left of the day's budget is never
+               placed; an unknown price is not treated as free (see DailyBudget). */
+            if ($budget !== null && ! $budget->allows($budget->costOf($candidate->experience))) {
                 continue;
             }
 
@@ -591,69 +620,221 @@ class ItineraryPlanner
     }
 
     /**
-     * Try one feasible, open food venue in the dinner window. Uses the same
-     * feasibility as every other slot (travel, hours, duration); if nothing
-     * fits, the dinner block stays a held hour and review says the goal is
-     * not met.
+     * Place the dinner the traveller asked for, inside the time they actually
+     * have.
+     *
+     * The window is the intersection of every constraint, never widened:
+     * the day's free windows (traveller day start and end, fixed commitments
+     * and their buffers, bookings, protected lunch) minus everything already
+     * placed, within the configured dinner start times. Each candidate passes
+     * the same feasibility as every other slot (travel in, opening hours for
+     * the whole meal, budget left) and must leave time to reach whatever
+     * comes next. The whole day is then checked by the shared evaluator like
+     * any other visit. If nothing fits, nothing is placed and the reason is
+     * kept so review can say the goal is unmet and why.
      *
      * @param  list<ExperienceCandidate>  $pool
+     * @param  list<TimeWindow>  $windows
+     * @return array{placed: bool, reason: string, experience_id?: string}
      */
-    private function placeDinner(DayPlan $plan, CarbonImmutable $date, Journey $journey, array $pool, ScoringContext $context, int $gap): void
+    private function placeDinner(DayPlan $plan, CarbonImmutable $date, Journey $journey, array $pool, ScoringContext $context, int $gap, array $windows, DailyBudget $budget, $anchors): array
     {
         [$from, $to] = config('experience.itinerary.meal_windows.dinner', ['18:30', '21:00']);
-        $windowStart = $date->setTimeFromTimeString($from);
-        $windowEnd = $date->setTimeFromTimeString($to)->max($date->setTimeFromTimeString(config('experience.itinerary.default_day_end')));
+        $earliest = $date->setTimeFromTimeString($from);
+        /* Dinner starts by the end of the dinner window; it may run past it,
+           but never past the traveller's day or the next commitment. */
+        $latestStart = $date->setTimeFromTimeString($to);
 
-        $food = array_values(array_filter($pool, fn (ExperienceCandidate $c) => GoalFulfilment::isDining($c->experience)));
-        if ($food === []) {
-            return;
-        }
-
-        /* Start after whatever is already in the evening; travel from the
-           last place with a location. */
-        $previous = null;
+        /* Already there (locked, booked or kept): never a second one. */
         foreach ($plan->items as $item) {
-            if ($item['starts_at'] < $windowEnd && ($previous === null || $item['ends_at'] > $previous['ends_at'])) {
-                $previous = $item;
+            if ($item['kind'] === 'experience' && $item['ends_at'] > $earliest && ($item['dining'] ?? false)) {
+                return ['placed' => true, 'reason' => 'kept', 'experience_id' => (string) $item['experience_id']];
             }
         }
-        $cursor = $windowStart->max(($previous['ends_at'] ?? $windowStart)->addMinutes($gap));
-        $located = null;
-        foreach ($plan->items as $item) {
-            if (($item['point'] ?? null) !== null && $item['ends_at'] <= $cursor) {
-                $located = $item;
+
+        /* Verified opening hours only: a table is never offered at a time we
+           cannot show the place is open. */
+        $dining = array_values(array_filter($pool, fn (ExperienceCandidate $c) => $c->openingHours !== null && DiningEligibility::isEligible($c->experience)));
+        if ($dining === []) {
+            return ['placed' => false, 'reason' => 'no_dining_inventory'];
+        }
+
+        $affordable = array_values(array_filter($dining, fn (ExperienceCandidate $c) => $budget->allows($budget->costOf($c->experience))));
+        if ($affordable === []) {
+            return ['placed' => false, 'reason' => 'over_budget'];
+        }
+
+        foreach ($this->openIntervals($windows, $plan, $gap) as $interval) {
+            $start = $interval->start->max($earliest);
+            if ($start > $latestStart || $interval->end <= $start) {
+                continue;
+            }
+
+            $position = $this->positionBefore($plan, $start) ?? $this->startingPointFor($interval, $anchors, $journey);
+            $next = $this->locatedAfter($plan, $interval->end);
+
+            /* Later starts too, in 15-minute steps up to the last dinner start:
+               a restaurant that opens at 19:00 is tried at 19:00. */
+            for ($from = $start; $from <= $latestStart && $from < $interval->end; $from = $from->addMinutes(15)) {
+                $remaining = new TimeWindow($from, $interval->end);
+                $candidates = $affordable;
+
+                /* Bounded: each rejected venue leaves the list. */
+                while ($candidates !== []) {
+                    $best = $this->bestFor($candidates, $context->at($from, $position, $remaining, $budget->remainingMinor), [], 0, $position, $remaining, null, false, $budget);
+                    if ($best === null) {
+                        break;
+                    }
+
+                    [$candidate, $score, $travel] = $best;
+                    $begin = $from->addMinutes($travel);
+                    $end = $begin->addMinutes($candidate->experience->expected_duration_minutes);
+                    $candidates = array_values(array_filter($candidates, fn ($c) => $c->experience->id !== $candidate->experience->id));
+
+                    if ($begin > $latestStart || ! $this->reachesNext($candidate, $end, $next, $gap)) {
+                        continue;
+                    }
+
+                    $plan->add([
+                        'kind' => 'experience',
+                        'experience_id' => $candidate->experience->id,
+                        'journey_anchor_id' => null,
+                        'title' => $candidate->experience->title,
+                        'starts_at' => $begin,
+                        'ends_at' => $end,
+                        'locked' => false,
+                        'score' => $score,
+                        'reason' => 'For the dinner you asked for. Not booked: check availability',
+                        'travel_minutes_from_previous' => $travel,
+                        'travel_mode' => $candidate->travel?->mode,
+                        'meta' => [
+                            'is_food' => true,
+                            'goal' => 'memorable_dining',
+                            'price_status' => $budget->costOf($candidate->experience)->status->value,
+                        ],
+                        'point' => $candidate->point,
+                        'hours' => $candidate->openingHours,
+                        'dining' => true,
+                    ]);
+                    $plan->objective += $score;
+
+                    return ['placed' => true, 'reason' => 'placed', 'experience_id' => (string) $candidate->experience->id];
+                }
             }
         }
-        if ($cursor->addMinutes(45) > $windowEnd) {
-            return;
+
+        return ['placed' => false, 'reason' => 'no_time'];
+    }
+
+    /**
+     * The free windows with every placed item (and the gap around it) cut out.
+     *
+     * @param  list<TimeWindow>  $windows
+     * @return list<TimeWindow>
+     */
+    private function openIntervals(array $windows, DayPlan $plan, int $gap): array
+    {
+        $open = [];
+        foreach ($windows as $window) {
+            $cursor = $window->start;
+            foreach ($plan->items as $item) {
+                $busyStart = $item['starts_at']->subMinutes($gap);
+                $busyEnd = $item['ends_at']->addMinutes($gap);
+                if ($busyEnd <= $cursor || $busyStart >= $window->end) {
+                    continue;
+                }
+                if ($busyStart > $cursor) {
+                    $open[] = new TimeWindow($cursor, $busyStart->min($window->end));
+                }
+                $cursor = $cursor->max($busyEnd);
+            }
+            if ($cursor < $window->end) {
+                $open[] = new TimeWindow($cursor, $window->end);
+            }
         }
 
-        $position = $located['point'] ?? $journey->destination->point();
-        $remaining = new TimeWindow($cursor, $windowEnd);
-        $best = $this->bestFor($food, $context->at($cursor, $position, $remaining), [], 0, $position, $remaining);
-        if ($best === null) {
-            return;
+        return array_values(array_filter($open, fn (TimeWindow $w) => $w->isPositive()));
+    }
+
+    private function positionBefore(DayPlan $plan, CarbonImmutable $moment): ?GeoPoint
+    {
+        $point = null;
+        foreach ($plan->items as $item) {
+            if (($item['point'] ?? null) !== null && $item['ends_at'] <= $moment) {
+                $point = $item['point'];
+            }
         }
 
-        [$candidate, $score, $travel] = $best;
-        $start = $cursor->addMinutes($travel);
-        $plan->add([
-            'kind' => 'experience',
-            'experience_id' => $candidate->experience->id,
-            'journey_anchor_id' => null,
-            'title' => $candidate->experience->title,
-            'starts_at' => $start,
-            'ends_at' => $start->addMinutes($candidate->experience->expected_duration_minutes),
-            'locked' => false,
-            'score' => $score,
-            'reason' => 'For the dinner you asked for. Not booked: check availability',
-            'travel_minutes_from_previous' => $travel,
-            'travel_mode' => $candidate->travel?->mode,
-            'meta' => ['is_food' => true, 'goal' => 'memorable_dining'],
-            'point' => $candidate->point,
-            'hours' => $candidate->openingHours,
-        ]);
-        $plan->objective += $score;
+        return $point;
+    }
+
+    /** @return array{point: GeoPoint, starts_at: CarbonImmutable}|null */
+    private function locatedAfter(DayPlan $plan, CarbonImmutable $moment): ?array
+    {
+        foreach ($plan->items as $item) {
+            if ($item['starts_at'] >= $moment && ($item['point'] ?? null) !== null) {
+                return ['point' => $item['point'], 'starts_at' => $item['starts_at']];
+            }
+        }
+
+        return null;
+    }
+
+    /** Leaving dinner, the next located stop must still be reachable in time. */
+    private function reachesNext(ExperienceCandidate $candidate, CarbonImmutable $end, ?array $next, int $gap): bool
+    {
+        if ($next === null || $candidate->point === null) {
+            return true;
+        }
+
+        try {
+            $minutes = $this->leg($candidate->point, $next['point'])->minutes;
+        } catch (\Throwable) {
+            return false;
+        }
+
+        return $end->addMinutes($minutes + $gap) <= $next['starts_at'];
+    }
+
+    /**
+     * The places behind the day's held items, for dining and price checks.
+     *
+     * @param  list<array<string, mixed>>  $held
+     * @return Collection<string, Experience>
+     */
+    private function heldExperiences(array $held)
+    {
+        $ids = array_values(array_unique(array_filter(array_map(fn ($h) => $h['experience_id'] ?? null, $held))));
+
+        return $ids === []
+            ? collect()
+            : Experience::query()->with(['place', 'categories'])->whereIn('id', $ids)->get()->keyBy('id');
+    }
+
+    /**
+     * Take what is already committed for the day off the budget, once each:
+     * a confirmed booking by what was paid, a kept visit by its price.
+     *
+     * @param  list<array<string, mixed>>  $held
+     */
+    private function budgetAfterHeld(DailyBudget $budget, array $held, $experiences): DailyBudget
+    {
+        if (! $budget->isLimited() || $held === []) {
+            return $budget;
+        }
+
+        foreach ($held as $item) {
+            $key = 'visit:'.($item['experience_id'] ?? 'none').'|'.CarbonImmutable::parse($item['starts_at'])->getTimestamp();
+            if (array_key_exists('cost_minor', $item)) {
+                $cost = $budget->costOfTotal($item['cost_minor'], $item['cost_currency'] ?? null);
+            } else {
+                $experience = $experiences->get($item['experience_id'] ?? '');
+                $cost = $experience === null ? PartyCost::unknown() : $budget->costOf($experience);
+            }
+            $budget = $budget->spend($cost, $key);
+        }
+
+        return $budget;
     }
 
     /** A place whose listed times are only sunset, evening, or night. */
@@ -845,6 +1026,7 @@ class ItineraryPlanner
                     'ends_at_epoch' => CarbonImmutable::instance($item['ends_at'])->getTimestamp(),
                     'local_date' => $starts->setTimezone($timezone)->toDateString(),
                     'protected' => (bool) $item['locked'] || ($item['booking_id'] ?? null) !== null,
+                    'price_status' => $item['meta']['price_status'] ?? null,
                 ];
             }
         }
@@ -1109,6 +1291,9 @@ class ItineraryPlanner
                 'reference' => (string) ($references[$item->booking_id] ?? ''),
                 'starts_at' => $start,
                 'ends_at' => $start->addMinutes($item->experience?->expected_duration_minutes ?? 90),
+                /* What was paid, for the day's budget: deducted once. */
+                'cost_minor' => $item->unit_price_minor === null ? null : (int) $item->unit_price_minor * max(1, (int) $item->quantity),
+                'cost_currency' => $item->currency,
             ];
         }
 

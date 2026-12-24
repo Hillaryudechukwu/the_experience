@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace App\Domains\Itineraries\Services;
 
 use App\Domains\Experiences\Models\Experience;
+use App\Domains\Itineraries\Support\DailyBudget;
+use App\Domains\Itineraries\Support\DiningEligibility;
+use App\Domains\Itineraries\Support\PriceStatus;
 use App\Domains\Journeys\Models\Journey;
 use App\Domains\Trips\Models\Itinerary;
 use Carbon\CarbonImmutable;
@@ -27,11 +30,20 @@ final class GoalFulfilment
         return in_array('memorable_dining', self::statedGoals($journey), true);
     }
 
+    /** Venue evidence of a dinner; food affinity alone is not enough. */
     public static function isDining(Experience $experience): bool
     {
-        return ($experience->interest_affinity['food'] ?? 0) >= 70
-            || $experience->relationLoaded('categories') && $experience->categories->contains(fn ($c) => in_array($c->key, ['food_experience', 'restaurant', 'dining'], true));
+        return DiningEligibility::isEligible($experience);
     }
+
+    /** Above this, the catalogue's romance score is evidence of a romantic setting. */
+    private const ROMANTIC_EVIDENCE = 70;
+
+    private const DINNER_UNMET = [
+        'no_time' => 'We could not fit a dinner recommendation into your available time without affecting another activity.',
+        'no_dining_inventory' => 'We have no suitable restaurant for dinner here yet, so none is suggested.',
+        'over_budget' => 'No suitable restaurant fits what is left of your daily budget, so none is suggested.',
+    ];
 
     /** @return list<string> */
     public static function statedGoals(Journey $journey): array
@@ -47,11 +59,11 @@ final class GoalFulfilment
     }
 
     /**
-     * @return list<array{goal: string, status: 'met'|'unmet'|'unverified', evidence: array<string, mixed>, message: string}>
+     * @return list<array{goal: string, status: 'met'|'partially_met'|'unmet'|'unverified', evidence: array<string, mixed>, message: string}>
      */
     public function assess(Itinerary $itinerary): array
     {
-        $itinerary->loadMissing(['days.items.experience.categories', 'trip.journey.destination']);
+        $itinerary->loadMissing(['days.items.experience.categories', 'days.items.experience.place', 'trip.journey.destination']);
         $journey = $itinerary->trip->journey;
         $destination = $journey->destination;
         $timezone = $destination->timezone ?? 'UTC';
@@ -81,24 +93,8 @@ final class GoalFulfilment
             $dinner = collect($stops)->first(fn (array $s) => self::isDining($s['item']->experience)
                 && (int) $s['starts']->format('Hi') >= 1700);
             $out[] = $dinner === null
-                ? [
-                    'goal' => 'memorable_dining',
-                    'status' => 'unmet',
-                    'evidence' => ['dinner_blocks' => $placeholders],
-                    'message' => $placeholders > 0
-                        ? 'No named dinner venue is in the plan yet. The dinner time is held free, but it is not a restaurant suggestion.'
-                        : 'No named dinner venue is in the plan yet.',
-                ]
-                : [
-                    'goal' => 'memorable_dining',
-                    'status' => 'met',
-                    'evidence' => [
-                        'entry_id' => $dinner['item']->id,
-                        'title' => $dinner['item']->title,
-                        'starts_at' => $dinner['starts']->toIso8601String(),
-                    ],
-                    'message' => sprintf('%s is suggested for dinner. It is not booked; check availability.', $dinner['item']->title),
-                ];
+                ? $this->dinnerUnmet($itinerary, $placeholders)
+                : $this->dinnerFound($dinner, in_array('romantic', $stated, true));
         }
 
         if (in_array('golden_hour', $stated, true)) {
@@ -145,6 +141,115 @@ final class GoalFulfilment
             };
         }
 
+        $budget = $this->budgetAssessment($itinerary, $journey);
+        if ($budget !== null) {
+            $out[] = $budget;
+        }
+
         return $out;
+    }
+
+    /** @param array{item: mixed, starts: CarbonImmutable, ends: CarbonImmutable} $dinner */
+    private function dinnerFound(array $dinner, bool $romantic): array
+    {
+        $item = $dinner['item'];
+        $evidence = [
+            'entry_id' => $item->id,
+            'title' => $item->title,
+            'starts_at' => $dinner['starts']->toIso8601String(),
+        ];
+
+        /* Hours unknown: a name is offered, an open table is not promised. */
+        if ($item->experience->place !== null && $item->experience->place->opening_hours === null) {
+            return [
+                'goal' => 'memorable_dining',
+                'status' => 'unverified',
+                'evidence' => $evidence + ['opening_hours' => 'unknown'],
+                'message' => sprintf('%s is suggested for dinner, but its opening hours are not known. It is not booked; check before you go.', $item->title),
+            ];
+        }
+
+        if ($romantic && (int) $item->experience->romance_score < self::ROMANTIC_EVIDENCE) {
+            return [
+                'goal' => 'memorable_dining',
+                'status' => 'partially_met',
+                'evidence' => $evidence + ['romantic_evidence' => false],
+                'message' => sprintf('%s is suggested for dinner, but nothing we know marks it as romantic. It is not booked; check availability.', $item->title),
+            ];
+        }
+
+        return [
+            'goal' => 'memorable_dining',
+            'status' => 'met',
+            'evidence' => $evidence,
+            'message' => sprintf('%s is suggested for dinner. It is not booked; check availability.', $item->title),
+        ];
+    }
+
+    private function dinnerUnmet(Itinerary $itinerary, int $placeholders): array
+    {
+        $reasons = [];
+        foreach ((array) ($itinerary->diagnostics['days'] ?? []) as $day) {
+            $reason = $day['dinner']['reason'] ?? null;
+            if (is_string($reason) && isset(self::DINNER_UNMET[$reason])) {
+                $reasons[] = $reason;
+            }
+        }
+        $reason = $reasons[0] ?? null;
+
+        $message = $reason !== null ? self::DINNER_UNMET[$reason] : 'No named dinner venue is in the plan yet.';
+        if ($placeholders > 0) {
+            $message .= ' The dinner time is held free, but it is not a restaurant suggestion.';
+        }
+
+        return [
+            'goal' => 'memorable_dining',
+            'status' => 'unmet',
+            'evidence' => array_filter(['dinner_blocks' => $placeholders, 'reason' => $reason], fn ($v) => $v !== null),
+            'message' => $message,
+        ];
+    }
+
+    /**
+     * Whether each day stays within the stated daily budget, from prices we
+     * actually know. An unknown price makes the day unverified, never free.
+     */
+    private function budgetAssessment(Itinerary $itinerary, Journey $journey): ?array
+    {
+        $base = DailyBudget::forJourney($journey);
+        if (! $base->isLimited()) {
+            return null;
+        }
+
+        $over = [];
+        $unverified = [];
+        foreach ($itinerary->days as $day) {
+            $spent = 0;
+            foreach ($day->items as $item) {
+                if ($item->kind !== 'experience' || $item->experience === null) {
+                    continue;
+                }
+                $cost = $base->costOf($item->experience);
+                if ($cost->status === PriceStatus::Known) {
+                    $spent += (int) $cost->minor;
+                } elseif (! $cost->isCountable()) {
+                    $unverified[] = $day->date->toDateString();
+                }
+            }
+            if ($spent > (int) $base->limitMinor) {
+                $over[] = $day->date->toDateString();
+            }
+        }
+
+        $evidence = ['limit_minor' => $base->limitMinor, 'currency' => $base->currency];
+
+        return match (true) {
+            $over !== [] => ['goal' => 'daily_budget', 'status' => 'unmet', 'evidence' => $evidence + ['over_on' => array_values(array_unique($over))],
+                'message' => 'Known prices on some days add up to more than your daily budget.'],
+            $unverified !== [] => ['goal' => 'daily_budget', 'status' => 'unverified', 'evidence' => $evidence + ['unknown_prices_on' => array_values(array_unique($unverified))],
+                'message' => 'Some visits have no known price, so we cannot confirm every day is within your budget.'],
+            default => ['goal' => 'daily_budget', 'status' => 'met', 'evidence' => $evidence,
+                'message' => 'Every day is within your daily budget at the prices we know.'],
+        };
     }
 }

@@ -81,7 +81,7 @@ class PreferencesAndSearchTest extends TestCase
     public function test_g18_stated_dinner_and_sunset_are_fulfilled_when_feasible(): void
     {
         $paris = $this->destination(['name' => 'Paris', 'timezone' => 'Europe/Paris', 'lat' => 48.8566, 'lng' => 2.3522, 'country_code' => 'FR', 'currency' => 'EUR']);
-        $this->experience($paris, ['title' => 'Le Petit Bistro', 'interest_affinity' => ['food' => 95], 'romance_score' => 90, 'lat' => 48.8570, 'lng' => 2.3530, 'expected_duration_minutes' => 90, 'opening_hours' => $this->openAllWeek('12:00', '23:00'), 'categories' => ['food_experience']]);
+        $this->experience($paris, ['title' => 'Le Petit Bistro', 'kind' => 'food', 'interest_affinity' => ['food' => 95], 'romance_score' => 90, 'lat' => 48.8570, 'lng' => 2.3530, 'expected_duration_minutes' => 90, 'opening_hours' => $this->openAllWeek('12:00', '23:00'), 'categories' => ['food_experience']]);
         $this->experience($paris, ['title' => 'Sacré-Cœur steps', 'best_time_of_day' => ['golden_hour'], 'romance_score' => 95, 'lat' => 48.8867, 'lng' => 2.3431, 'expected_duration_minutes' => 60, 'opening_hours' => $this->openAllWeek('06:00', '22:30')]);
         $this->experience($paris, ['title' => 'Louvre', 'lat' => 48.8606, 'lng' => 2.3376, 'opening_hours' => $this->openAllWeek('09:00', '18:00')]);
         $this->experience($paris, ['title' => 'Musée d\'Orsay', 'lat' => 48.8600, 'lng' => 2.3266, 'opening_hours' => $this->openAllWeek('09:30', '18:00')]);
