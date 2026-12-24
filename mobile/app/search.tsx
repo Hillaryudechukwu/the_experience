@@ -180,7 +180,7 @@ export default function Search() {
             }}
           />
           {query.length > 0 ? (
-            <Pressable onPress={() => run('')} hitSlop={10} accessibilityLabel="Clear">
+            <Pressable onPress={() => run('')} hitSlop={10} accessibilityRole="button" accessibilityLabel="Clear">
               <Icon name="close" size={18} color={colors.text.tertiary} />
             </Pressable>
           ) : null}
