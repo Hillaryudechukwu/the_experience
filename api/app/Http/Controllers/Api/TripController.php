@@ -18,6 +18,7 @@ use App\Domains\Places\Support\ImageUrl;
 use App\Domains\Trips\Models\Itinerary;
 use App\Domains\Trips\Models\ItineraryDay;
 use App\Domains\Trips\Models\Trip;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -122,7 +123,7 @@ class TripController extends ApiController
                     'message' => 'A newer attempt took over this plan. Check your trip for the result.',
                     'retryable' => true,
                 ], 409);
-            } catch (\Illuminate\Http\Exceptions\HttpResponseException|\PDOException $e) {
+            } catch (HttpResponseException|\PDOException $e) {
                 throw $e;
             } catch (\RuntimeException $e) {
                 if (! str_starts_with($e->getMessage(), 'Idempotency key')) {

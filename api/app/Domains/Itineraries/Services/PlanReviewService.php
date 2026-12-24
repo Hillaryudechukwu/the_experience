@@ -138,6 +138,7 @@ class PlanReviewService
                                 ...($issues[$legs[$legKey]]['evidence']['leg_entry_ids'] ?? []),
                                 (string) $item->id,
                             ]));
+
                             continue;
                         }
                         $legs[$legKey] = count($issues);

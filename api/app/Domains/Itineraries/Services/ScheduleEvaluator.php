@@ -6,6 +6,7 @@ namespace App\Domains\Itineraries\Services;
 
 use App\Domains\Experiences\Models\Experience;
 use App\Domains\ExternalSources\Contracts\RoutingProvider;
+use App\Domains\ExternalSources\DTO\TravelEstimate;
 use App\Domains\Journeys\Models\JourneyAnchor;
 use App\Domains\Places\Services\OpeningHours;
 use App\Domains\Shared\ValueObjects\GeoPoint;
@@ -69,7 +70,7 @@ final readonly class ScheduleEvaluator
      *
      * @param  list<array<string, mixed>>  $stops
      * @param  list<string>  $acknowledgements
-     * @param  (callable(GeoPoint, GeoPoint): \App\Domains\ExternalSources\DTO\TravelEstimate)|null  $route
+     * @param  (callable(GeoPoint, GeoPoint): TravelEstimate)|null  $route
      * @return array{result: array<string, mixed>, travel_before_minutes: int|null, travel_after_minutes: int|null, travel_mode: string|null, previous_id: string|null, next_id: string|null}
      */
     public function evaluateStops(
