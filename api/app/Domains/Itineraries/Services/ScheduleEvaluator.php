@@ -28,7 +28,7 @@ final readonly class ScheduleEvaluator
 
     /**
      * @param  list<string>  $acknowledgements
-     * @return array{result: array<string, mixed>, travel_before_minutes: int|null, travel_after_minutes: int|null, travel_mode: string|null}
+     * @return array{result: array<string, mixed>, travel_before_minutes: int|null, travel_after_minutes: int|null, travel_mode: string|null, previous_id: string|null, next_id: string|null}
      */
     public function evaluate(
         Itinerary $itinerary,
@@ -37,19 +37,57 @@ final readonly class ScheduleEvaluator
         int $durationMinutes,
         ?string $excludeItemId = null,
         array $acknowledgements = [],
+        ?callable $route = null,
     ): array {
         $itinerary->loadMissing(['days.items.experience.place', 'days.items.anchor.place', 'trip.journey.destination', 'trip.journey.anchors.place']);
         $timezone = $itinerary->trip->journey->destination->timezone ?? 'UTC';
-        $startsAt = $startsAt->setTimezone($timezone);
-        $endsAt = $startsAt->addMinutes(max(1, $durationMinutes));
+        $experience->loadMissing('place');
 
-        $neighbours = $this->neighbours($itinerary, $startsAt, $excludeItemId);
+        return $this->evaluateStops(
+            $this->stopsFor($itinerary),
+            $this->pointForExperience($experience),
+            new OpeningHours($experience->place?->opening_hours),
+            $startsAt->setTimezone($timezone),
+            $durationMinutes,
+            $excludeItemId,
+            $acknowledgements,
+            $route,
+        );
+    }
+
+    /**
+     * The one rule set every writer and the reviewer share. Pure over the
+     * stops it is given: the only outside call is $route (default: the
+     * routing provider), so a caller holding a lock can pass prefetched legs.
+     *
+     * A stop is: id, starts_at, ends_at, point, kind ('anchor' | 'item' |
+     * 'placeholder'), buffer_before, buffer_after. A placeholder (a generic
+     * meal block without a venue) is occupied time with no location: travel
+     * is checked between the nearest known places either side of it, and the
+     * time it reserves is added to the journey, never treated as a verified
+     * zero-minute hop.
+     *
+     * @param  list<array<string, mixed>>  $stops
+     * @param  list<string>  $acknowledgements
+     * @param  (callable(GeoPoint, GeoPoint): \App\Domains\ExternalSources\DTO\TravelEstimate)|null  $route
+     * @return array{result: array<string, mixed>, travel_before_minutes: int|null, travel_after_minutes: int|null, travel_mode: string|null, previous_id: string|null, next_id: string|null}
+     */
+    public function evaluateStops(
+        array $stops,
+        ?GeoPoint $toPoint,
+        OpeningHours $hours,
+        CarbonImmutable $startsAt,
+        int $durationMinutes,
+        ?string $excludeItemId = null,
+        array $acknowledgements = [],
+        ?callable $route = null,
+    ): array {
+        $neighbours = $this->neighbours($stops, $startsAt, $excludeItemId);
         $previous = $neighbours['previous'];
         $next = $neighbours['next'];
 
-        $toPoint = $this->pointForExperience($experience);
-        $inbound = $this->travel($previous['point'] ?? null, $toPoint, $previous !== null);
-        $outbound = $this->travel($toPoint, $next['point'] ?? null, $next !== null);
+        $inbound = $this->travel($previous['point'] ?? null, $toPoint, $previous !== null, $route);
+        $outbound = $this->travel($toPoint, $next['point'] ?? null, $next !== null, $route);
 
         /* Anchor blocked windows already include the safety buffer used for
            overlap. Travel uses the commitment's own before/after buffer so
@@ -68,13 +106,24 @@ final readonly class ScheduleEvaluator
             'neighbours' => $neighbours['windows'],
         ];
 
-        $experience->loadMissing('place');
-        $result = $this->visits->validate(
-            new OpeningHours($experience->place?->opening_hours),
-            $startsAt,
-            $durationMinutes,
-            $options,
-        );
+        $result = $this->visits->validate($hours, $startsAt, $durationMinutes, $options);
+
+        /* Name both ends of each travel leg, so one unknown leg between two
+           stops is reported once, not once from each side. */
+        foreach ($result['issues'] as $i => $issue) {
+            $direction = $issue['direction'] ?? null;
+            if ($direction === 'inbound') {
+                $result['issues'][$i]['leg'] = ['from' => $previous['id'] ?? null, 'to' => $excludeItemId];
+            } elseif ($direction === 'outbound') {
+                $result['issues'][$i]['leg'] = ['from' => $excludeItemId, 'to' => $next['id'] ?? null];
+            }
+        }
+        if (($previous['bridged'] ?? 0) > 0) {
+            $result['evidence']['previous_bridged_placeholder_minutes'] = $previous['bridged'];
+        }
+        if (($next['bridged'] ?? 0) > 0) {
+            $result['evidence']['next_bridged_placeholder_minutes'] = $next['bridged'];
+        }
 
         $result = $this->applyAcknowledgements($result, $acknowledgements);
 
@@ -83,7 +132,72 @@ final readonly class ScheduleEvaluator
             'travel_before_minutes' => $inbound['minutes'],
             'travel_after_minutes' => $outbound['minutes'],
             'travel_mode' => $inbound['mode'],
+            'previous_id' => $previous['id'] ?? null,
+            'next_id' => $next['id'] ?? null,
         ];
+    }
+
+    /**
+     * Stops of a saved itinerary, plus fixed commitments not copied into it.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function stopsFor(Itinerary $itinerary): array
+    {
+        $stops = [];
+        $copied = [];
+
+        foreach ($itinerary->days as $day) {
+            foreach ($day->items as $item) {
+                if ($item->journey_anchor_id !== null) {
+                    $copied[(string) $item->journey_anchor_id] = true;
+                }
+
+                $stops[] = [
+                    'id' => (string) $item->id,
+                    'starts_at' => CarbonImmutable::parse($item->starts_at),
+                    'ends_at' => CarbonImmutable::parse($item->ends_at),
+                    'point' => $this->pointForItem($item),
+                    'kind' => $this->kindOf($item),
+                    'buffer_before' => (int) ($item->anchor?->buffer_before_minutes ?? 0),
+                    'buffer_after' => (int) ($item->anchor?->buffer_after_minutes ?? 0),
+                ];
+            }
+        }
+
+        foreach ($itinerary->trip->journey->anchors as $anchor) {
+            /** @var JourneyAnchor $anchor */
+            if (isset($copied[(string) $anchor->id])) {
+                continue;
+            }
+
+            $stops[] = [
+                'id' => 'anchor:'.$anchor->id,
+                'starts_at' => CarbonImmutable::parse($anchor->starts_at),
+                'ends_at' => CarbonImmutable::parse($anchor->ends_at),
+                'point' => $anchor->point(),
+                'kind' => 'anchor',
+                'buffer_before' => (int) $anchor->buffer_before_minutes,
+                'buffer_after' => (int) $anchor->buffer_after_minutes,
+            ];
+        }
+
+        return $stops;
+    }
+
+    /** A generic meal block with no venue and no commitment behind it. */
+    public static function isPlaceholder(string $kind, ?string $experienceId, ?string $anchorId, mixed $bookingId = null): bool
+    {
+        return $kind === 'meal' && $experienceId === null && $anchorId === null && $bookingId === null;
+    }
+
+    private function kindOf(ItineraryItem $item): string
+    {
+        if ($item->kind === 'anchor' || $item->journey_anchor_id !== null) {
+            return 'anchor';
+        }
+
+        return self::isPlaceholder((string) $item->kind, $item->experience_id, $item->journey_anchor_id, $item->booking_id) ? 'placeholder' : 'item';
     }
 
     /**
@@ -158,73 +272,87 @@ final readonly class ScheduleEvaluator
     }
 
     /**
-     * @return array{previous: ?array{starts_at: CarbonImmutable, ends_at: CarbonImmutable, point: ?GeoPoint, buffer_after: int, buffer_before: int}, next: ?array{starts_at: CarbonImmutable, ends_at: CarbonImmutable, point: ?GeoPoint, buffer_after: int, buffer_before: int}, windows: list<TimeWindow>}
+     * Previous and next stops for a visit on its own local day.
+     *
+     * A stop from an earlier day is a neighbour only when it runs into this
+     * day (an overnight commitment); the last stop of yesterday evening is not
+     * where the first visit of the morning starts from. Placeholders are
+     * bridged to the nearest known place, carrying their reserved minutes.
+     *
+     * @param  list<array<string, mixed>>  $stops
+     * @return array{previous: ?array<string, mixed>, next: ?array<string, mixed>, windows: list<TimeWindow>}
      */
-    private function neighbours(Itinerary $itinerary, CarbonImmutable $startsAt, ?string $excludeItemId): array
+    private function neighbours(array $stops, CarbonImmutable $startsAt, ?string $excludeItemId): array
     {
-        $stops = [];
+        $timezone = $startsAt->getTimezone();
+        $dayStart = $startsAt->startOfDay();
+        $dayEnd = $dayStart->addDay();
 
-        foreach ($itinerary->days as $day) {
-            foreach ($day->items as $item) {
-                if ($excludeItemId !== null && $item->id === $excludeItemId) {
-                    continue;
-                }
-
-                $stops[] = [
-                    'starts_at' => CarbonImmutable::parse($item->starts_at),
-                    'ends_at' => CarbonImmutable::parse($item->ends_at),
-                    'point' => $this->pointForItem($item),
-                    'kind' => $item->kind === 'anchor' ? 'anchor' : 'item',
-                    'buffer_before' => (int) ($item->anchor?->buffer_before_minutes ?? 0),
-                    'buffer_after' => (int) ($item->anchor?->buffer_after_minutes ?? 0),
-                ];
-            }
-        }
-
-        foreach ($itinerary->trip->journey->anchors as $anchor) {
-            /** @var JourneyAnchor $anchor */
-            $already = false;
-            foreach ($itinerary->days as $day) {
-                foreach ($day->items as $item) {
-                    if ($item->journey_anchor_id === $anchor->id) {
-                        $already = true;
-                        break 2;
-                    }
-                }
-            }
-            if ($already) {
-                continue;
-            }
-
-            $stops[] = [
-                'starts_at' => CarbonImmutable::parse($anchor->starts_at),
-                'ends_at' => CarbonImmutable::parse($anchor->ends_at),
-                'point' => $anchor->point(),
-                'kind' => 'anchor',
-                'buffer_before' => (int) $anchor->buffer_before_minutes,
-                'buffer_after' => (int) $anchor->buffer_after_minutes,
-            ];
-        }
-
+        $stops = array_values(array_filter(
+            $stops,
+            fn (array $stop) => $excludeItemId === null || (string) ($stop['id'] ?? '') !== $excludeItemId,
+        ));
         usort($stops, fn (array $a, array $b) => $a['starts_at']->getTimestamp() <=> $b['starts_at']->getTimestamp());
 
-        $previous = null;
-        $next = null;
         $windows = [];
+        $before = [];
+        $after = [];
 
         foreach ($stops as $stop) {
             if (($stop['kind'] ?? 'item') !== 'anchor') {
                 $windows[] = new TimeWindow($stop['starts_at'], $stop['ends_at']);
             }
 
+            $localStart = $stop['starts_at']->setTimezone($timezone);
             if ($stop['starts_at'] < $startsAt) {
-                $previous = $stop;
-            } elseif ($next === null && $stop['starts_at'] >= $startsAt) {
-                $next = $stop;
+                $sameDay = $localStart >= $dayStart;
+                $runsIntoDay = $stop['ends_at'] > $dayStart;
+                if ($sameDay || $runsIntoDay) {
+                    $before[] = $stop;
+                }
+            } elseif ($localStart < $dayEnd) {
+                $after[] = $stop;
             }
         }
 
-        return ['previous' => $previous, 'next' => $next, 'windows' => $windows];
+        return [
+            'previous' => $this->bridge(array_reverse($before), 'previous'),
+            'next' => $this->bridge($after, 'next'),
+            'windows' => $windows,
+        ];
+    }
+
+    /**
+     * The nearest stop in one direction, skipping placeholders but keeping
+     * their time. Only placeholders, or nothing: no neighbour to travel from.
+     *
+     * @param  list<array<string, mixed>>  $ordered  nearest first
+     * @return array<string, mixed>|null
+     */
+    private function bridge(array $ordered, string $direction): ?array
+    {
+        $reserved = 0;
+
+        foreach ($ordered as $stop) {
+            if (($stop['kind'] ?? 'item') !== 'placeholder') {
+                if ($reserved === 0) {
+                    return $stop;
+                }
+
+                if ($direction === 'previous') {
+                    $stop['ends_at'] = $stop['ends_at']->addMinutes($reserved);
+                } else {
+                    $stop['starts_at'] = $stop['starts_at']->subMinutes($reserved);
+                }
+                $stop['bridged'] = $reserved;
+
+                return $stop;
+            }
+
+            $reserved += max(0, (int) $stop['starts_at']->diffInMinutes($stop['ends_at']));
+        }
+
+        return null;
     }
 
     private function pointForItem(?ItineraryItem $item): ?GeoPoint
@@ -254,7 +382,7 @@ final readonly class ScheduleEvaluator
     /**
      * @return array{minutes: int|null, unknown: bool, unavailable: bool, mode: string|null}
      */
-    private function travel(?GeoPoint $from, ?GeoPoint $to, bool $needed): array
+    private function travel(?GeoPoint $from, ?GeoPoint $to, bool $needed, ?callable $route = null): array
     {
         if (! $needed) {
             return ['minutes' => null, 'unknown' => false, 'unavailable' => false, 'mode' => null];
@@ -265,7 +393,7 @@ final readonly class ScheduleEvaluator
         }
 
         try {
-            $estimate = $this->routing->estimate($from, $to);
+            $estimate = $route !== null ? $route($from, $to) : $this->routing->estimate($from, $to);
         } catch (\Throwable) {
             return ['minutes' => null, 'unknown' => true, 'unavailable' => true, 'mode' => null];
         }

@@ -10,6 +10,8 @@ import { Photo } from '../../src/components/Photo';
 import { Button, Card, CardPress, Gutter, Loading, Note, Row, Screen, T } from '../../src/components/primitives';
 import { buildPlanCtaLabel, clock, conditionLabel, stayDayCount } from '../../src/lib/format';
 import { registerForPush } from '../../src/lib/push';
+import { SLOW_BUILD_AFTER_MS, SLOW_BUILD_MESSAGE } from '../../src/lib/generationRequest';
+import { useSlowFlag } from '../../src/lib/useSlowFlag';
 import { useSession } from '../../src/store/session';
 import { radius, space, useTheme } from '../../src/theme';
 
@@ -53,10 +55,13 @@ export default function Ready() {
   const buildItinerary = useBuildItinerary();
   const [buildError, setBuildError] = useState<string | null>(null);
   const building = createTrip.isPending || buildItinerary.isPending;
+  const slowBuild = useSlowFlag(building, SLOW_BUILD_AFTER_MS);
 
   /* The button promises a plan, so it builds one rather than opening an
      empty Plan tab that asks the same question again. */
   const build = async () => {
+    if (building) return;
+
     if (!canUse) {
       router.replace('/paywall');
       return;
@@ -205,11 +210,18 @@ export default function Ready() {
           loading={building}
           disabled={entitlement.isLoading}
         />
-        {building && days !== null && days > 7 ? (
-          <T variant="small" color={colors.text.secondary} style={{ textAlign: 'center' }}>
-            Planning {days} days takes a little longer.
-          </T>
-        ) : null}
+        <View accessibilityLiveRegion="polite">
+          {building && days !== null && days > 7 ? (
+            <T variant="small" color={colors.text.secondary} style={{ textAlign: 'center' }}>
+              Planning {days} days takes a little longer.
+            </T>
+          ) : null}
+          {slowBuild ? (
+            <T variant="small" color={colors.text.secondary} style={{ textAlign: 'center', marginTop: space.xs }}>
+              {SLOW_BUILD_MESSAGE}
+            </T>
+          ) : null}
+        </View>
       </Gutter>
     </Screen>
   );

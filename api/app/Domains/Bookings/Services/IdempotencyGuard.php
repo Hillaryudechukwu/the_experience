@@ -20,6 +20,10 @@ class IdempotencyGuard
 {
     /**
      * @param  Closure|null  $isRetryable  given the response, may this key be used again?
+     * @param  int|null  $staleAfterSeconds  an in-progress key older than this is taken
+     *                                       over, for work whose process can die without
+     *                                       reaching the catch below. Null (bookings) never
+     *                                       expires one: a supplier call may still land.
      */
     public function run(
         string $scope,
@@ -27,6 +31,7 @@ class IdempotencyGuard
         array $request,
         Closure $operation,
         ?Closure $isRetryable = null,
+        ?int $staleAfterSeconds = null,
     ): array {
         $hash = hash('sha256', json_encode($request, JSON_THROW_ON_ERROR));
 
@@ -42,7 +47,22 @@ class IdempotencyGuard
             }
 
             if ($existing->status === 'in_progress') {
-                throw new RuntimeException("Idempotency key '{$key}' is already in progress.");
+                $stale = $staleAfterSeconds !== null
+                    && $existing->locked_at !== null
+                    && CarbonImmutable::parse($existing->locked_at)->addSeconds($staleAfterSeconds)->isPast();
+
+                /* Take over only if nobody else did first: the row must still
+                   carry the lock time we read. */
+                $taken = $stale && IdempotencyKey::whereKey($existing->getKey())
+                    ->where('status', 'in_progress')
+                    ->where('locked_at', $existing->getRawOriginal('locked_at'))
+                    ->update(['status' => 'failed']) === 1;
+
+                if (! $taken) {
+                    throw new RuntimeException("Idempotency key '{$key}' is already in progress.");
+                }
+
+                $existing->status = 'failed';
             }
         }
 

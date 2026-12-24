@@ -120,9 +120,13 @@ final readonly class OpeningHours
             return null;
         }
 
-        foreach ($this->windowsOn($at->startOfDay()) as $window) {
-            if ($at >= $window->start && $at < $window->end) {
-                return $window->end;
+        /* Yesterday's late period can still be open after midnight; its
+           closing time is today's (as isOpenAt already allows). */
+        foreach ([$at->subDay(), $at] as $date) {
+            foreach ($this->windowsOn($date->startOfDay()) as $window) {
+                if ($at >= $window->start && $at < $window->end) {
+                    return $window->end;
+                }
             }
         }
 

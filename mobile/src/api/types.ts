@@ -74,6 +74,10 @@ export type ExperienceDetail = {
       open_now: boolean | null;
       always_open?: boolean;
       closes_at: string | null;
+      /** The venue's IANA zone. Absent from servers that predate it. */
+      timezone?: string | null;
+      /** Travel plus the expected visit fit before closing. Null when unknown. */
+      fits_before_close?: boolean | null;
       freshness: Freshness;
     };
     rating: { value: number; count: number; freshness: Freshness } | null;

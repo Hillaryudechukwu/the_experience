@@ -10,6 +10,10 @@ use App\Domains\Bookings\Models\BookingItem;
 use App\Domains\Discovery\Services\CandidateBuilder;
 use App\Domains\Discovery\Services\ContextEngine;
 use App\Domains\ExternalSources\Contracts\RoutingProvider;
+use App\Domains\ExternalSources\DTO\TravelEstimate;
+use App\Domains\Itineraries\Exceptions\PlanNotPublished;
+use App\Domains\Itineraries\Exceptions\StalePlan;
+use App\Domains\Places\Services\OpeningHours;
 use App\Domains\Journeys\Models\Journey;
 use App\Domains\Journeys\Models\JourneyAnchor;
 use App\Domains\Recommendations\DTO\ExperienceCandidate;
@@ -20,6 +24,7 @@ use App\Domains\Shared\ValueObjects\GeoPoint;
 use App\Domains\Shared\ValueObjects\TimeWindow;
 use App\Domains\Experiences\Models\Experience;
 use App\Domains\Trips\Models\Itinerary;
+use App\Domains\Trips\Models\ItineraryItem;
 use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
 use DomainException;
@@ -44,10 +49,24 @@ class ItineraryPlanner
         private readonly ScheduleEvaluator $schedule,
     ) {}
 
+    /** Route answers for one generation, so each leg is asked for once. */
+    private array $legs = [];
+
+    private int $providerCalls = 0;
+
     public function generate(Actor $actor, Trip $trip, array $options = []): Itinerary
     {
+        $this->legs = [];
+        $this->providerCalls = 0;
+        $startedAt = microtime(true);
+
         $journey = $trip->journey()->with(['destination', 'anchors'])->firstOrFail();
         $dates = $this->dateRange($journey, $options);
+
+        /* What the plan was when this generation started. A manual edit that
+           lands while we plan wins: publishing over it would lose that edit. */
+        $basis = $trip->currentItinerary();
+        $basisIdentity = $basis === null ? null : [(string) $basis->id, (int) ($basis->edit_revision ?? 0)];
 
         $baseContext = $this->contextEngine->build($actor, array_merge($options, [
             'journey_id' => $journey->id,
@@ -74,7 +93,25 @@ class ItineraryPlanner
 
         foreach ($dates as $date) {
             $held = array_merge($booked[$date->toDateString()] ?? [], $protected[$date->toDateString()] ?? []);
-            $plan = $this->planDay($journey, $date, $baseContext, $placed, $options, $held, $repeatAllowance);
+
+            /* Plan, then check the whole day exactly as review will. A venue
+               that fails is excluded for the day and the day is planned
+               again; the attempts are bounded by the venues that failed. */
+            $excluded = [];
+            $attempts = 0;
+            do {
+                $plan = $this->planDay($journey, $date, $baseContext, array_merge($placed, $excluded), $options, $held, $repeatAllowance);
+                $failed = $this->hardFailures($plan, $plans, $journey);
+                $fresh = array_values(array_diff($failed, $excluded));
+                $excluded = array_values(array_unique(array_merge($excluded, $failed)));
+                $attempts++;
+            } while ($fresh !== [] && $attempts < 4);
+
+            /* Still failing after the bounded retries: drop those visits and
+               leave the time free rather than publish a known conflict. */
+            $plan = $this->withoutFailures($plan, $plans, $journey);
+            $plan->diagnostics['rejected_experience_ids'] = $excluded;
+            $plan->diagnostics['attempts'] = $attempts;
             $plans[] = $plan;
 
             foreach ($plan->items as $item) {
@@ -88,7 +125,180 @@ class ItineraryPlanner
             }
         }
 
-        return $this->persist($trip, $plans, $journey, (bool) ($options['make_current'] ?? true));
+        $metrics = [
+            'elapsed_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+            'routing_provider_calls' => $this->providerCalls,
+            'routing_legs' => count($this->legs),
+        ];
+
+        return $this->persist($trip, $plans, $journey, (bool) ($options['make_current'] ?? true), $basisIdentity, $metrics);
+    }
+
+    /**
+     * Ids of planner-placed visits in the day that review would block.
+     * Locked, booked and repeat-protected visits are the traveller's own and
+     * are never removed here.
+     *
+     * @param  list<DayPlan>  $earlier
+     * @return list<string>
+     */
+    private function hardFailures(DayPlan $plan, array $earlier, Journey $journey): array
+    {
+        $failed = [];
+        foreach ($this->evaluatePlan($plan, $earlier, $journey) as $index => $result) {
+            if ($result['blocked']) {
+                $failed[] = (string) $plan->items[$index]['experience_id'];
+            }
+        }
+
+        return array_values(array_unique($failed));
+    }
+
+    /** @param list<DayPlan> $earlier */
+    private function withoutFailures(DayPlan $plan, array $earlier, Journey $journey): DayPlan
+    {
+        $guard = count($plan->items) + 1;
+        while ($guard-- > 0) {
+            $blocked = array_keys(array_filter($this->evaluatePlan($plan, $earlier, $journey), fn (array $r) => $r['blocked']));
+            if ($blocked === []) {
+                return $plan;
+            }
+
+            $index = $blocked[0];
+            $plan->diagnostics['unfilled'][] = [
+                'starts_at' => $plan->items[$index]['starts_at']->toIso8601String(),
+                'ends_at' => $plan->items[$index]['ends_at']->toIso8601String(),
+                'reason' => 'no_feasible_visit',
+            ];
+            $plan->objective -= (float) ($plan->items[$index]['score'] ?? 0);
+            unset($plan->items[$index]);
+            $plan->items = array_values($plan->items);
+        }
+
+        return $plan;
+    }
+
+    /**
+     * Review's own rules, applied to the in-memory day before anything is
+     * written. Uses the same evaluator, hours data and default route leg.
+     *
+     * @param  list<DayPlan>  $earlier
+     * @return array<int, array{blocked: bool, codes: list<string>}>
+     */
+    private function evaluatePlan(DayPlan $plan, array $earlier, Journey $journey): array
+    {
+        $timezone = $journey->destination->timezone;
+        $stops = [];
+        $copied = [];
+
+        foreach ([...$earlier, $plan] as $p => $dayPlan) {
+            foreach ($dayPlan->items as $i => $item) {
+                if (($item['journey_anchor_id'] ?? null) !== null) {
+                    $copied[(string) $item['journey_anchor_id']] = true;
+                }
+                $stops[] = [
+                    'id' => $dayPlan === $plan ? 'current:'.$i : 'earlier:'.$p.':'.$i,
+                    'starts_at' => CarbonImmutable::instance($item['starts_at']),
+                    'ends_at' => CarbonImmutable::instance($item['ends_at']),
+                    'point' => $item['point'] ?? $this->pointOf($item, $journey),
+                    'kind' => $item['kind'] === 'anchor' ? 'anchor'
+                        : (ScheduleEvaluator::isPlaceholder($item['kind'], $item['experience_id'] ?? null, $item['journey_anchor_id'] ?? null, $item['booking_id'] ?? null) ? 'placeholder' : 'item'),
+                    'buffer_before' => 0,
+                    'buffer_after' => 0,
+                ];
+            }
+        }
+
+        foreach ($journey->anchors as $anchor) {
+            if (isset($copied[(string) $anchor->id])) {
+                continue;
+            }
+            $stops[] = [
+                'id' => 'anchor:'.$anchor->id,
+                'starts_at' => CarbonImmutable::parse($anchor->starts_at),
+                'ends_at' => CarbonImmutable::parse($anchor->ends_at),
+                'point' => $anchor->point(),
+                'kind' => 'anchor',
+                'buffer_before' => (int) $anchor->buffer_before_minutes,
+                'buffer_after' => (int) $anchor->buffer_after_minutes,
+            ];
+        }
+
+        $results = [];
+        foreach ($plan->items as $i => $item) {
+            if ($item['kind'] !== 'experience' || $item['locked'] || ($item['booking_id'] ?? null) !== null) {
+                continue;
+            }
+
+            $starts = CarbonImmutable::instance($item['starts_at'])->setTimezone($timezone);
+            $duration = max(1, (int) $starts->diffInMinutes(CarbonImmutable::instance($item['ends_at'])));
+            $evaluated = $this->schedule->evaluateStops(
+                $stops,
+                $item['point'] ?? $this->pointOf($item, $journey),
+                $item['hours'] ?? $this->hoursOf($item),
+                $starts,
+                $duration,
+                'current:'.$i,
+                [],
+                fn (GeoPoint $from, GeoPoint $to) => $this->leg($from, $to),
+            );
+
+            $codes = [];
+            foreach ($evaluated['result']['issues'] as $issue) {
+                if (($issue['severity'] ?? null) === 'error') {
+                    $codes[] = (string) $issue['code'];
+                }
+            }
+            $results[$i] = ['blocked' => $codes !== [], 'codes' => $codes, 'warnings' => array_values(array_filter(array_map(
+                fn (array $issue) => ($issue['severity'] ?? null) === 'warning' ? (string) $issue['code'] : null,
+                $evaluated['result']['issues'],
+            )))];
+        }
+
+        return $results;
+    }
+
+    /** @param array<string, mixed> $item */
+    private function pointOf(array $item, Journey $journey): ?GeoPoint
+    {
+        if (($item['experience_id'] ?? null) !== null) {
+            return Experience::with('place')->find($item['experience_id'])?->place?->point();
+        }
+
+        if (($item['journey_anchor_id'] ?? null) !== null) {
+            return $journey->anchors->firstWhere('id', $item['journey_anchor_id'])?->point();
+        }
+
+        return null;
+    }
+
+    /** @param array<string, mixed> $item */
+    private function hoursOf(array $item): OpeningHours
+    {
+        return new OpeningHours(Experience::with('place')->find($item['experience_id'])?->place?->opening_hours);
+    }
+
+    /**
+     * The route leg review will use (default walking tolerance), asked once
+     * per generation. A failure is remembered as a failure.
+     */
+    private function leg(GeoPoint $from, GeoPoint $to, string $tolerance = 'medium'): TravelEstimate
+    {
+        $key = sprintf('%.5f,%.5f>%.5f,%.5f:%s', $from->lat, $from->lng, $to->lat, $to->lng, $tolerance);
+        if (! array_key_exists($key, $this->legs)) {
+            $this->providerCalls++;
+            try {
+                $this->legs[$key] = $this->routing->estimate($from, $to, $tolerance);
+            } catch (\Throwable $e) {
+                $this->legs[$key] = $e;
+            }
+        }
+
+        if ($this->legs[$key] instanceof \Throwable) {
+            throw $this->legs[$key];
+        }
+
+        return $this->legs[$key];
     }
 
     /** @param list<string> $alreadyPlaced */
@@ -243,6 +453,8 @@ class ItineraryPlanner
                     'travel_minutes_from_previous' => $travelMinutes,
                     'travel_mode' => $candidate->travel?->mode,
                     'meta' => ['is_food' => ($candidate->experience->interest_affinity['food'] ?? 0) >= 70],
+                    'point' => $candidate->point,
+                    'hours' => $candidate->openingHours,
                 ]);
 
                 $plan->objective += $score;
@@ -260,6 +472,11 @@ class ItineraryPlanner
                 $position = $candidate->point ?? $position;
                 $cursor = $end->addMinutes($gap);
             }
+        }
+
+        /* A dinner the traveller asked for is a named place, not a held hour. */
+        if (GoalFulfilment::wantsDinner($journey) && ! $plan->hasMeal('dinner')) {
+            $this->placeDinner($plan, $date, $journey, $pool, $baseContext, $gap);
         }
 
         $this->insertMeals($plan, $date, $journey);
@@ -308,9 +525,15 @@ class ItineraryPlanner
             }
 
             try {
-                $travel = $position === null
-                    ? 0
-                    : $this->routing->estimate($position, $candidate->point, $context->walkingTolerance)->minutes;
+                /* Timing uses the longer of the traveller's preferred leg and
+                   the leg review checks, so the slot is reachable by both. */
+                $travel = 0;
+                if ($position !== null) {
+                    $travel = $this->leg($position, $candidate->point)->minutes;
+                    if ($context->walkingTolerance !== 'medium') {
+                        $travel = max($travel, $this->leg($position, $candidate->point, $context->walkingTolerance)->minutes);
+                    }
+                }
             } catch (\Throwable) {
                 /* Missing travel is unknown. Do not place the stop as if the
                    route were a verified zero-minute hop. */
@@ -365,6 +588,72 @@ class ItineraryPlanner
         }
 
         return [$winner[0], $winner[1], $winner[2]];
+    }
+
+    /**
+     * Try one feasible, open food venue in the dinner window. Uses the same
+     * feasibility as every other slot (travel, hours, duration); if nothing
+     * fits, the dinner block stays a held hour and review says the goal is
+     * not met.
+     *
+     * @param  list<ExperienceCandidate>  $pool
+     */
+    private function placeDinner(DayPlan $plan, CarbonImmutable $date, Journey $journey, array $pool, ScoringContext $context, int $gap): void
+    {
+        [$from, $to] = config('experience.itinerary.meal_windows.dinner', ['18:30', '21:00']);
+        $windowStart = $date->setTimeFromTimeString($from);
+        $windowEnd = $date->setTimeFromTimeString($to)->max($date->setTimeFromTimeString(config('experience.itinerary.default_day_end')));
+
+        $food = array_values(array_filter($pool, fn (ExperienceCandidate $c) => GoalFulfilment::isDining($c->experience)));
+        if ($food === []) {
+            return;
+        }
+
+        /* Start after whatever is already in the evening; travel from the
+           last place with a location. */
+        $previous = null;
+        foreach ($plan->items as $item) {
+            if ($item['starts_at'] < $windowEnd && ($previous === null || $item['ends_at'] > $previous['ends_at'])) {
+                $previous = $item;
+            }
+        }
+        $cursor = $windowStart->max(($previous['ends_at'] ?? $windowStart)->addMinutes($gap));
+        $located = null;
+        foreach ($plan->items as $item) {
+            if (($item['point'] ?? null) !== null && $item['ends_at'] <= $cursor) {
+                $located = $item;
+            }
+        }
+        if ($cursor->addMinutes(45) > $windowEnd) {
+            return;
+        }
+
+        $position = $located['point'] ?? $journey->destination->point();
+        $remaining = new TimeWindow($cursor, $windowEnd);
+        $best = $this->bestFor($food, $context->at($cursor, $position, $remaining), [], 0, $position, $remaining);
+        if ($best === null) {
+            return;
+        }
+
+        [$candidate, $score, $travel] = $best;
+        $start = $cursor->addMinutes($travel);
+        $plan->add([
+            'kind' => 'experience',
+            'experience_id' => $candidate->experience->id,
+            'journey_anchor_id' => null,
+            'title' => $candidate->experience->title,
+            'starts_at' => $start,
+            'ends_at' => $start->addMinutes($candidate->experience->expected_duration_minutes),
+            'locked' => false,
+            'score' => $score,
+            'reason' => 'For the dinner you asked for. Not booked: check availability',
+            'travel_minutes_from_previous' => $travel,
+            'travel_mode' => $candidate->travel?->mode,
+            'meta' => ['is_food' => true, 'goal' => 'memorable_dining'],
+            'point' => $candidate->point,
+            'hours' => $candidate->openingHours,
+        ]);
+        $plan->objective += $score;
     }
 
     /** A place whose listed times are only sunset, evening, or night. */
@@ -531,27 +820,63 @@ class ItineraryPlanner
             : implode('. ', array_slice(array_map(fn ($r) => $r->message, $positive), 0, 2));
     }
 
-    /** @param list<DayPlan> $plans */
-    private function persist(Trip $trip, array $plans, Journey $journey, bool $makeCurrent = true): Itinerary
+    /**
+     * @param  list<DayPlan>  $plans
+     * @param  array{0: string, 1: int}|null  $basis  current plan id and revision when generation began
+     * @param  array<string, int>  $metrics
+     */
+    private function persist(Trip $trip, array $plans, Journey $journey, bool $makeCurrent = true, ?array $basis = null, array $metrics = []): Itinerary
     {
         $this->assertNoAnchorConflicts($plans, $journey);
+        $timezone = $journey->destination->timezone;
 
-        return DB::transaction(function () use ($trip, $plans, $makeCurrent) {
+        /* What was validated, as instants. The saved rows must say exactly this. */
+        $placements = [];
+        foreach ($plans as $plan) {
+            foreach ($plan->items as $item) {
+                if ($item['kind'] !== 'experience') {
+                    continue;
+                }
+                $starts = CarbonImmutable::instance($item['starts_at']);
+                $placements[] = [
+                    'experience_id' => $item['experience_id'],
+                    'title' => $item['title'],
+                    'starts_at_epoch' => $starts->getTimestamp(),
+                    'ends_at_epoch' => CarbonImmutable::instance($item['ends_at'])->getTimestamp(),
+                    'local_date' => $starts->setTimezone($timezone)->toDateString(),
+                    'protected' => (bool) $item['locked'] || ($item['booking_id'] ?? null) !== null,
+                ];
+            }
+        }
+
+        $itinerary = DB::transaction(function () use ($trip, $plans, $makeCurrent, $basis, $placements, $metrics, $journey) {
             // Serialise concurrent generations for one trip so they can't both claim the next version.
             $trip->newQuery()->whereKey($trip->getKey())->lockForUpdate()->first();
 
+            /* A manual change saved while this plan was being built wins. */
             if ($makeCurrent) {
-                $trip->itineraries()->update(['is_current' => false]);
+                $current = $trip->itineraries()->where('is_current', true)->lockForUpdate()->first();
+                $now = $current === null ? null : [(string) $current->id, (int) ($current->edit_revision ?? 0)];
+                if ($now !== $basis) {
+                    throw new StalePlan((int) ($current->edit_revision ?? 0));
+                }
             }
+
             $version = (int) $trip->itineraries()->max('version') + 1;
 
+            /* Written as not current first: nothing switches until the saved
+               rows have been read back and checked. */
             $itinerary = $trip->itineraries()->create([
                 'version' => $version,
                 'generated_at' => CarbonImmutable::now(),
                 'engine_version' => config('experience.itinerary.engine_version'),
                 'objective_value' => array_sum(array_map(fn (DayPlan $p) => $p->objective, $plans)),
-                'diagnostics' => ['days' => array_map(fn (DayPlan $p) => $p->diagnostics, $plans)],
-                'is_current' => $makeCurrent,
+                'diagnostics' => [
+                    'days' => array_map(fn (DayPlan $p) => $p->diagnostics, $plans),
+                    'placements' => $placements,
+                    'metrics' => $metrics,
+                ],
+                'is_current' => false,
             ]);
 
             foreach ($plans as $plan) {
@@ -581,11 +906,105 @@ class ItineraryPlanner
                 }
             }
 
-            $itinerary = $itinerary->fresh(['days.items.experience.place', 'days.items.anchor', 'trip.journey.destination', 'trip.journey.anchors']);
-            $this->recordAcceptedWarnings($itinerary);
+            $this->verifyPersisted($itinerary, $placements, $journey);
 
-            return $itinerary->fresh(['days.items']);
+            if ($makeCurrent) {
+                $trip->itineraries()->where('id', '!=', $itinerary->id)->update(['is_current' => false]);
+                $itinerary->update(['is_current' => true]);
+            }
+
+            return $itinerary;
         });
+
+        /* Acknowledgements are recorded after commit: they may ask the
+           routing provider, which must not happen while the trip is locked.
+           They reuse this generation's legs, so no route is asked twice.
+           The plan is already published, so a failure here must not turn
+           into an error that invites a second build: the warnings are then
+           simply shown unacknowledged, which errs towards telling more. */
+        $itinerary = $itinerary->fresh(['days.items.experience.place', 'days.items.anchor', 'trip.journey.destination', 'trip.journey.anchors']);
+        try {
+            $this->recordAcceptedWarnings($itinerary);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
+        return $itinerary->fresh(['days.items']);
+    }
+
+    /**
+     * Read the saved rows back and check them against what was validated:
+     * the same instants, the same local day, and no hard hours or overlap
+     * failure against the place data as it is now in the database. Any
+     * mismatch rolls the whole attempt back.
+     *
+     * Pure: no routing call happens here (travel was validated before the
+     * lock, on the same legs).
+     *
+     * @param  list<array<string, mixed>>  $placements
+     */
+    private function verifyPersisted(Itinerary $itinerary, array $placements, Journey $journey): void
+    {
+        $timezone = $journey->destination->timezone;
+        $rows = ItineraryItem::query()
+            ->whereIn('itinerary_day_id', $itinerary->days()->select('id'))
+            ->with('experience.place')
+            ->get();
+
+        $saved = $rows->where('kind', 'experience')
+            ->map(fn (ItineraryItem $row) => [
+                'experience_id' => $row->experience_id,
+                'starts_at_epoch' => CarbonImmutable::parse($row->starts_at)->getTimestamp(),
+                'ends_at_epoch' => CarbonImmutable::parse($row->ends_at)->getTimestamp(),
+            ])
+            ->sortBy(fn (array $r) => $r['starts_at_epoch'].'|'.$r['experience_id'])
+            ->values()
+            ->all();
+        $expected = collect($placements)
+            ->map(fn (array $p) => [
+                'experience_id' => $p['experience_id'],
+                'starts_at_epoch' => $p['starts_at_epoch'],
+                'ends_at_epoch' => $p['ends_at_epoch'],
+            ])
+            ->sortBy(fn (array $r) => $r['starts_at_epoch'].'|'.$r['experience_id'])
+            ->values()
+            ->all();
+
+        if ($saved !== $expected) {
+            throw new PlanNotPublished('saved_times_differ');
+        }
+
+        $protected = collect($placements)->where('protected', true)->pluck('starts_at_epoch', 'experience_id')->all();
+        $windows = [];
+        foreach ($rows as $row) {
+            if ($row->kind !== 'anchor') {
+                $windows[(string) $row->id] = $row->window();
+            }
+        }
+
+        foreach ($rows as $row) {
+            if ($row->kind !== 'experience' || $row->locked || $row->booking_id !== null) {
+                continue;
+            }
+            if (isset($protected[$row->experience_id]) && $protected[$row->experience_id] === CarbonImmutable::parse($row->starts_at)->getTimestamp()) {
+                continue;
+            }
+
+            $starts = CarbonImmutable::parse($row->starts_at)->setTimezone($timezone);
+            $duration = max(1, (int) $starts->diffInMinutes(CarbonImmutable::parse($row->ends_at)));
+            $result = app(VisitWindowValidator::class)->validate(
+                new OpeningHours($row->experience?->place?->opening_hours),
+                $starts,
+                $duration,
+                ['neighbours' => array_values(array_diff_key($windows, [(string) $row->id => true]))],
+            );
+
+            foreach ($result['issues'] as $issue) {
+                if (($issue['severity'] ?? null) === 'error') {
+                    throw new PlanNotPublished((string) $issue['code']);
+                }
+            }
+        }
     }
 
     /**
@@ -610,7 +1029,7 @@ class ItineraryPlanner
 
                 $starts = CarbonImmutable::parse($item->starts_at)->setTimezone($timezone);
                 $duration = max(1, (int) CarbonImmutable::parse($item->starts_at)->diffInMinutes(CarbonImmutable::parse($item->ends_at)));
-                $evaluated = $this->schedule->evaluate($itinerary, $experience, $starts, $duration, $item->id);
+                $evaluated = $this->schedule->evaluate($itinerary, $experience, $starts, $duration, $item->id, [], fn (GeoPoint $from, GeoPoint $to) => $this->leg($from, $to));
                 $acks = [];
 
                 foreach ($evaluated['result']['issues'] ?? [] as $issue) {
@@ -785,11 +1204,11 @@ class ItineraryPlanner
     {
         $timezone = $journey->destination->timezone;
         $start = isset($options['from'])
-            ? CarbonImmutable::parse($options['from'], $timezone)
-            : ($journey->starts_on ? CarbonImmutable::parse($journey->starts_on, $timezone) : CarbonImmutable::now($timezone));
+            ? $this->localDate($options['from'], $timezone)
+            : ($journey->starts_on ? $this->localDate($journey->starts_on, $timezone) : CarbonImmutable::now($timezone)->startOfDay());
         $end = isset($options['to'])
-            ? CarbonImmutable::parse($options['to'], $timezone)
-            : ($journey->ends_on ? CarbonImmutable::parse($journey->ends_on, $timezone) : $start->addDays(2));
+            ? $this->localDate($options['to'], $timezone)
+            : ($journey->ends_on ? $this->localDate($journey->ends_on, $timezone) : $start->addDays(2));
 
         /* Requests are validated against this limit; the clamp keeps journeys
            stored before it existed from planning an unbounded range. */
@@ -802,5 +1221,33 @@ class ItineraryPlanner
         }
 
         return $dates;
+    }
+
+    /**
+     * Midnight of a calendar day in the destination's zone.
+     *
+     * A date (a cast date column, or "2026-12-25") is a calendar day, not an
+     * instant: its Y-m-d is taken as written. CarbonImmutable::parse() keeps
+     * a date object's own zone and ignores the one passed, so the cast
+     * starts_on (UTC midnight) used to stay in UTC and the whole day was
+     * planned on a UTC clock. A string with a time and offset is an instant,
+     * converted to the destination's zone, never re-read as wall time.
+     */
+    private function localDate(mixed $value, string $timezone): CarbonImmutable
+    {
+        if ($value instanceof \DateTimeInterface) {
+            return CarbonImmutable::createFromFormat('!Y-m-d', $value->format('Y-m-d'), $timezone);
+        }
+
+        $text = trim((string) $value);
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $text) === 1) {
+            return CarbonImmutable::createFromFormat('!Y-m-d', $text, $timezone);
+        }
+
+        if (preg_match('/(Z|[+-]\d{2}:?\d{2})$/i', $text) === 1) {
+            return CarbonImmutable::parse($text)->setTimezone($timezone)->startOfDay();
+        }
+
+        return CarbonImmutable::parse($text, $timezone)->startOfDay();
     }
 }

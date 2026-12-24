@@ -28,6 +28,7 @@ import type {
   Trip,
 } from './types';
 import { discoveryPayload, useSession } from '../store/session';
+import { generateWithRecovery, isDroppedResponse, isStillRunning } from '../lib/generationRequest';
 import {
   MismatchBudget,
   PlanIdentityMismatch,
@@ -1218,11 +1219,57 @@ export function useBuildItinerary() {
   const client = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ tripId, body = {} }: { tripId: string; body?: Record<string, unknown> }) =>
-      wrapped(http.post<{ data: Itinerary }>(`/trips/${tripId}/generate-itinerary`, body)),
+    mutationFn: async ({ tripId, body = {} }: { tripId: string; body?: Record<string, unknown> }) => {
+      /* One operation id per intended build. A build whose answer was lost
+         keeps its id, so tapping again replays it instead of building twice. */
+      const intent = `${tripId}|${JSON.stringify(body)}`;
+      const operationId = pendingBuilds.get(intent) ?? newIdempotencyKey();
+      pendingBuilds.set(intent, operationId);
+
+      let saved: Trip | null = null;
+      const readSaved = async () => {
+        saved = await wrapped(http.get<{ data: Trip }>(`/trips/${tripId}`));
+        return saved.itinerary?.id ?? null;
+      };
+
+      /* What is current now, from the server rather than a possibly stale
+         cache, so an old plan is never mistaken for the one just built. */
+      let before: string | null | undefined;
+      try {
+        before = await readSaved();
+      } catch {
+        before = undefined;
+      }
+
+      try {
+        const outcome = await generateWithRecovery<Itinerary>({
+          operationId,
+          previousItineraryId: before,
+          post: (id) =>
+            wrapped(
+              http.post<{ data: Itinerary }>(`/trips/${tripId}/generate-itinerary`, {
+                ...body,
+                operation_id: id,
+              }),
+            ),
+          currentItineraryId: readSaved,
+        });
+
+        pendingBuilds.delete(intent);
+
+        return outcome.kind === 'built' ? outcome.result : (saved as Trip | null)?.itinerary ?? null;
+      } catch (error) {
+        /* An answer (not a lost response) ends the intent; the next tap is a new build. */
+        if (!isDroppedResponse(error) && !isStillRunning(error)) pendingBuilds.delete(intent);
+        throw error;
+      }
+    },
     onSuccess: (_result, { tripId }) => client.invalidateQueries({ queryKey: keys.trip(tripId) }),
   });
 }
+
+/** Builds whose answer was lost, by trip and request, so a retry reuses the id. */
+const pendingBuilds = new Map<string, string>();
 
 export type ReplanResult = {
   message: string;

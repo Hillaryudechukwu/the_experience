@@ -56,6 +56,8 @@ class PlanReviewService
             ->keyBy(fn (Experience $experience) => strtolower((string) $experience->id));
 
         $byExperience = [];
+        $legs = [];
+        $placeholders = 0;
         $acks = $itinerary->repeat_acknowledgements ?? [];
 
         foreach ($itinerary->days as $day) {
@@ -63,6 +65,9 @@ class PlanReviewService
 
             foreach ($items as $item) {
                 /** @var ItineraryItem $item */
+                if (ScheduleEvaluator::isPlaceholder((string) $item->kind, $item->experience_id, $item->journey_anchor_id, $item->booking_id)) {
+                    $placeholders++;
+                }
                 if ($item->kind !== 'experience' || $item->experience_id === null) {
                     continue;
                 }
@@ -123,6 +128,30 @@ class PlanReviewService
                         continue;
                     }
 
+                    /* One unknown leg between two stops is one fact. Report
+                       it once, naming both ends, not once from each side. */
+                    $leg = $issue['leg'] ?? null;
+                    if (is_array($leg) && ($leg['from'] ?? null) !== null && ($leg['to'] ?? null) !== null) {
+                        $legKey = implode('|', [$day->date->toDateString(), $leg['from'], $leg['to'], $issue['code']]);
+                        if (isset($legs[$legKey])) {
+                            $issues[$legs[$legKey]]['evidence']['leg_entry_ids'] = array_values(array_unique([
+                                ...($issues[$legs[$legKey]]['evidence']['leg_entry_ids'] ?? []),
+                                (string) $item->id,
+                            ]));
+                            continue;
+                        }
+                        $legs[$legKey] = count($issues);
+                    }
+
+                    $evidence = $result['evidence'];
+                    if (is_array($leg)) {
+                        $evidence['leg'] = $leg;
+                        $evidence['leg_entry_ids'] = array_values(array_filter([
+                            str_starts_with((string) ($leg['from'] ?? ''), 'anchor:') ? null : $leg['from'],
+                            str_starts_with((string) ($leg['to'] ?? ''), 'anchor:') ? null : $leg['to'],
+                        ]));
+                    }
+
                     $issues[] = [
                         'entry_id' => $item->id,
                         'experience_id' => $item->experience_id,
@@ -130,8 +159,9 @@ class PlanReviewService
                         'date' => $day->date->toDateString(),
                         'reason' => $issue['code'],
                         'severity' => $issue['severity'],
+                        'category' => ReviewCategory::of((string) $issue['code'], (string) $issue['severity']),
                         'message' => $issue['message'],
-                        'evidence' => $result['evidence'],
+                        'evidence' => $evidence,
                         'acknowledge_required' => (bool) ($issue['acknowledgeable'] ?? false),
                         'alternatives' => [],
                     ];
@@ -159,6 +189,7 @@ class PlanReviewService
                 'date' => $visits[0]['date'],
                 'reason' => 'repeat_visit',
                 'severity' => 'warning',
+                'category' => ReviewCategory::CHOICE_REQUIRED,
                 'message' => sprintf(
                     '%s appears %d times on this trip. Confirm whether the repeats are intentional.',
                     $visits[0]['title'],
@@ -176,20 +207,38 @@ class PlanReviewService
         $allClear = $issues === [] && ! $incomplete;
         $coverage = $incomplete ? 'partial' : 'complete';
 
-        $timingIssues = array_values(array_filter(
-            $issues,
-            fn (array $issue) => ($issue['reason'] ?? '') !== 'repeat_visit',
-        ));
-        $repeatIssues = array_values(array_filter(
-            $issues,
-            fn (array $issue) => ($issue['reason'] ?? '') === 'repeat_visit',
-        ));
-        $affected = [];
+        $counts = array_fill_keys(ReviewCategory::ALL, 0);
         foreach ($issues as $issue) {
-            $affected[(string) $issue['entry_id']] = true;
+            $counts[$issue['category']] = ($counts[$issue['category']] ?? 0) + 1;
+        }
+        foreach ($unverified as $row) {
+            if (in_array($row['reason'] ?? '', ['hours_unconfirmed', 'hours_stale'], true)) {
+                $counts[ReviewCategory::HOURS_UNVERIFIED]++;
+            }
+        }
+        $counts[ReviewCategory::FLEXIBLE_BLOCK] = $placeholders;
+
+        /* Only confirmed failures are timing conflicts. An unknown route is
+           uncertainty, reported as such; it is never counted as a conflict
+           and it never produces an all-clear either. */
+        $hard = $counts[ReviewCategory::HARD_CONFLICT];
+        $repeats = $counts[ReviewCategory::CHOICE_REQUIRED];
+        $affected = [];
+        $affectedHard = [];
+        foreach ($issues as $issue) {
+            $ids = [(string) $issue['entry_id']];
             foreach ($issue['evidence']['visits'] ?? [] as $visit) {
                 if (isset($visit['entry_id'])) {
-                    $affected[(string) $visit['entry_id']] = true;
+                    $ids[] = (string) $visit['entry_id'];
+                }
+            }
+            foreach ($issue['evidence']['leg_entry_ids'] ?? [] as $id) {
+                $ids[] = (string) $id;
+            }
+            foreach ($ids as $id) {
+                $affected[$id] = true;
+                if ($issue['category'] === ReviewCategory::HARD_CONFLICT) {
+                    $affectedHard[$id] = true;
                 }
             }
         }
@@ -197,7 +246,7 @@ class PlanReviewService
         $summary = match (true) {
             $allClear => 'No conflicts found on the latest saved plan.',
             $issues === [] && $incomplete => 'Checked with incomplete opening-hours coverage. Some stops could not be verified.',
-            default => $this->issueSummary(count($timingIssues), count($repeatIssues), $incomplete),
+            default => $this->issueSummary($counts, $incomplete),
         };
 
         return [
@@ -210,15 +259,27 @@ class PlanReviewService
             'entries_checked' => $checked,
             'revision' => (int) ($itinerary->edit_revision ?? 0),
             'itinerary_id' => $itinerary->id,
-            'timing_issue_count' => count($timingIssues),
-            'repeat_issue_count' => count($repeatIssues),
+            'timing_issue_count' => $hard,
+            'repeat_issue_count' => $repeats,
             'affected_visit_count' => count($affected),
+            'hard_conflict_count' => $hard,
+            'warning_count' => count($issues) - $hard - $repeats,
+            'conflicted_visit_count' => count($affectedHard),
+            'category_counts' => $counts,
+            /* What the traveller asked for, kept apart from timing safety. */
+            'goals' => app(GoalFulfilment::class)->assess($itinerary),
             'writes' => 0,
         ];
     }
 
-    private function issueSummary(int $timing, int $repeats, bool $incomplete): string
+    /** @param array<string, int> $counts */
+    private function issueSummary(array $counts, bool $incomplete): string
     {
+        $timing = $counts[ReviewCategory::HARD_CONFLICT];
+        $repeats = $counts[ReviewCategory::CHOICE_REQUIRED];
+        $travel = $counts[ReviewCategory::TRAVEL_UNVERIFIED];
+        $other = $counts[ReviewCategory::NEEDS_REVIEW];
+
         $parts = [];
         if ($timing > 0) {
             $parts[] = sprintf('%d timing conflict%s', $timing, $timing === 1 ? '' : 's');
@@ -228,14 +289,25 @@ class PlanReviewService
         }
 
         $text = $parts === []
-            ? 'Issues found on the latest saved plan.'
+            ? 'No confirmed conflicts'
             : implode(' and ', $parts);
 
-        if ($incomplete && $parts !== []) {
-            return $text.'. Some stops could not be verified.';
+        $notes = [];
+        if ($travel > 0) {
+            $notes[] = sprintf('%d travel time%s could not be checked', $travel, $travel === 1 ? '' : 's');
+        }
+        if ($other > 0) {
+            $notes[] = sprintf('%d other item%s need%s a look', $other, $other === 1 ? '' : 's', $other === 1 ? 's' : '');
+        }
+        if ($incomplete) {
+            $notes[] = 'some stops could not be verified';
         }
 
-        return $text;
+        if ($notes === []) {
+            return $parts === [] ? 'Issues found on the latest saved plan.' : $text;
+        }
+
+        return $text.'. '.ucfirst(implode('; ', $notes)).'.';
     }
 
     /**

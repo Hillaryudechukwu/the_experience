@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domains\Bookings\Services\IdempotencyGuard;
 use App\Domains\Itineraries\Services\ItineraryDayPresenter;
 use App\Domains\Itineraries\Services\ItineraryPlanner;
 use App\Domains\Itineraries\Services\ItineraryReplanner;
@@ -21,12 +22,15 @@ use Illuminate\Support\Str;
 
 class TripController extends ApiController
 {
+    private const GENERATION_STALE_AFTER_SECONDS = 300;
+
     public function __construct(
         private readonly ItineraryPlanner $planner,
         private readonly ItineraryReplanner $replanner,
         private readonly PlanReviewService $planReview,
         private readonly RepeatAcknowledgementMap $repeatAcks,
         private readonly ItineraryDayPresenter $days,
+        private readonly IdempotencyGuard $idempotency,
     ) {}
 
     public function store(Request $request): JsonResponse
@@ -63,20 +67,66 @@ class TripController extends ApiController
             'day_end' => ['sometimes', 'date_format:H:i'],
             'lat' => ['sometimes', 'numeric'],
             'lng' => ['sometimes', 'numeric'],
+            'operation_id' => ['sometimes', 'string', 'max:100'],
         ]);
+        $operationId = $options['operation_id'] ?? null;
+        unset($options['operation_id']);
 
         if (isset($options['from'], $options['to'])) {
             $this->assertPlannableSpan($options['from'], $options['to'], 'to');
         }
 
-        $previous = $model->currentItinerary()?->load(['days.items', 'trip.journey.destination']);
-        $itinerary = $this->planner->generate($this->actor($request), $model, $options);
-        $mapped = $this->repeatAcks->remap($previous, $itinerary->load(['days.items', 'trip.journey.destination']));
-        if ($mapped !== []) {
-            $itinerary->update(['repeat_acknowledgements' => $mapped]);
+        $generate = function () use ($request, $model, $options): Itinerary {
+            $previous = $model->currentItinerary()?->load(['days.items', 'trip.journey.destination']);
+            $itinerary = $this->planner->generate($this->actor($request), $model, $options);
+            $mapped = $this->repeatAcks->remap($previous, $itinerary->load(['days.items', 'trip.journey.destination']));
+            if ($mapped !== []) {
+                $itinerary->update(['repeat_acknowledgements' => $mapped]);
+            }
+
+            return $itinerary;
+        };
+
+        /* A retry after a lost response names the same operation: it gets the
+           plan the first attempt made, never a second one. */
+        if ($operationId === null || $operationId === '') {
+            $itinerary = $generate();
+            $replayed = false;
+        } else {
+            try {
+                $result = $this->idempotency->run(
+                    'generate-itinerary',
+                    hash('sha256', $this->actor($request)->key().'|'.$model->id.'|'.$operationId),
+                    $options,
+                    fn () => ['itinerary_id' => (string) $generate()->id],
+                    null,
+                    /* A build is bounded well under this; a key still in
+                       progress after it belongs to a process that died. */
+                    self::GENERATION_STALE_AFTER_SECONDS,
+                );
+            } catch (\Illuminate\Http\Exceptions\HttpResponseException|\PDOException $e) {
+                throw $e;
+            } catch (\RuntimeException $e) {
+                if (! str_starts_with($e->getMessage(), 'Idempotency key')) {
+                    throw $e;
+                }
+
+                return response()->json([
+                    'code' => str_contains($e->getMessage(), 'different request') ? 'operation_reused' : 'generation_in_progress',
+                    'message' => str_contains($e->getMessage(), 'different request')
+                        ? 'This request id was already used for different trip dates.'
+                        : 'This plan is still being made. Check your trip before trying again.',
+                    'retryable' => ! str_contains($e->getMessage(), 'different request'),
+                ], 409);
+            }
+            $itinerary = Itinerary::where('trip_id', $model->id)->findOrFail($result['response']['itinerary_id']);
+            $replayed = (bool) $result['replayed'];
         }
 
-        return response()->json(['data' => $this->presentItinerary($itinerary->fresh(['days.items']))], 201);
+        return response()->json([
+            'data' => $this->presentItinerary($itinerary->fresh(['days.items'])),
+            'meta' => ['replayed' => $replayed],
+        ], $replayed ? 200 : 201);
     }
 
     /** Spec s8.3 — propose changes, never apply them silently. */
@@ -136,6 +186,8 @@ class TripController extends ApiController
                     'writes' => 0,
                     'timing_issue_count' => 0,
                     'repeat_issue_count' => 0,
+                    'hard_conflict_count' => 0,
+                    'warning_count' => 0,
                     'trip_id' => $model->id,
                     'itinerary_id' => null,
                     'revision' => null,
@@ -254,6 +306,8 @@ class TripController extends ApiController
                     'writes' => 0,
                     'timing_issue_count' => 0,
                     'repeat_issue_count' => 0,
+                    'hard_conflict_count' => 0,
+                    'warning_count' => 0,
                     'trip_id' => $trip->id,
                     'itinerary_id' => $itinerary->id,
                     'revision' => $revision,

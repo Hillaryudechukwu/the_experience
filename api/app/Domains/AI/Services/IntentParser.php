@@ -58,11 +58,40 @@ class IntentParser
             return $intent;
         }
 
+        /* "within 20 minutes", "20 minutes away", "a 15 minute walk": how far,
+           not how long. A travel limit, never the visit window. */
+        $travel = $this->travelLimit($text);
+        if ($travel !== null) {
+            $intent['filters']['max_travel_minutes'] = $travel['minutes'];
+            if ($travel['mode'] !== null) {
+                $intent['filters']['travel_mode'] = $travel['mode'];
+            }
+            $intent['echo'][] = sprintf('within %d minutes%s', $travel['minutes'], $travel['mode'] === 'walk' ? ' on foot' : '');
+            $text = str_replace($travel['phrase'], ' ', $text);
+        }
+
+        /* "my 6-year-old", "a six-year-old", "kids aged 6", "teenagers".
+           A child's age is a hard restriction on what is suggested; "a
+           six-year-old building" is not a child at all. */
+        $ages = $this->childAges($text);
+        if ($ages['ages'] !== [] || $ages['family']) {
+            $intent['filters']['categories'][] = 'family';
+            if ($ages['ages'] !== []) {
+                $intent['filters']['child_ages'] = $ages['ages'];
+                $intent['echo'][] = $ages['teens'] ? 'for teenagers' : 'suitable for age '.implode(' and ', $ages['ages']);
+            } else {
+                $intent['echo'][] = 'for children';
+            }
+            foreach ($ages['phrases'] as $phrase) {
+                $text = str_replace($phrase, ' ', $text);
+            }
+        }
+
         /* "I have 3 hours", "45 minutes", "half a day" */
-        if (preg_match('/(\d+(?:\.\d+)?)\s*(hour|hr|h)\b/', $text, $m)) {
+        if (preg_match('/(\d+(?:\.\d+)?)\s*(hours?|hrs?|h)\b/', $text, $m)) {
             $intent['window_minutes'] = (int) round((float) $m[1] * 60);
             $intent['echo'][] = sprintf('a %s-hour window', rtrim(rtrim($m[1], '0'), '.'));
-        } elseif (preg_match('/(\d+)\s*(minute|min)\b/', $text, $m)) {
+        } elseif (preg_match('/(\d+)\s*(minutes?|mins?)\b/', $text, $m)) {
             $intent['window_minutes'] = (int) $m[1];
             $intent['echo'][] = sprintf('%d minutes', (int) $m[1]);
         } elseif ($this->mentions($text, ['half a day', 'half day'])) {
@@ -113,7 +142,12 @@ class IntentParser
         /* "Museum Siam" contains a category word and is still a place name.
            Treating it as "any museum" hides the venue the traveller typed.
            "somewhere to eat" is two leftover words and is still a food request. */
-        $namedPlace = $this->freeText($text);
+        /* Durations and prices were read above; they are not part of a name. */
+        $namedPlace = $this->freeText(trim((string) preg_replace(
+            '/[,;!?]|\b(i\s+)?(have|got)\b|\b\d+(?:\.\d+)?\s*(hours?|hrs?|h|minutes?|mins?)\b|\b(half|whole|full|all)\s+(a\s+)?day\b/u',
+            ' ',
+            $text,
+        )));
         $looksLikePlaceName = $namedPlace !== null && $this->looksLikePlaceName($namedPlace, $categoryMap);
 
         if (! $looksLikePlaceName) {
@@ -127,7 +161,7 @@ class IntentParser
                     if ($this->isNegated($text, $word)) {
                         $intent['filters']['exclude_categories'][] = $category;
                         $intent['echo'][] = 'no '.str_replace('_', ' ', $category);
-                    } else {
+                    } elseif (! in_array($category, $intent['filters']['categories'] ?? [], true)) {
                         $intent['filters']['categories'][] = $category;
                     }
                     break;
@@ -185,7 +219,7 @@ class IntentParser
         /* Only fall back to a text query when nothing structured was understood.
            Otherwise "free things for children" would also demand those three
            words appear in the title, and match nothing. */
-        $structured = array_diff_key($intent['filters'], array_flip(['radius_metres', 'tonight']));
+        $structured = array_diff_key($intent['filters'], array_flip(['radius_metres', 'tonight', 'max_travel_minutes', 'travel_mode']));
 
         if ($looksLikePlaceName || ($structured === [] && $intent['window_minutes'] === null && $intent['mood'] === null)) {
             $intent['filters']['query'] = $namedPlace;
@@ -233,7 +267,7 @@ class IntentParser
         foreach (config('experience.moods') as $mood) {
             $remainder = str_replace(' '.$mood.' ', ' ', $remainder);
         }
-        $remainder = preg_replace('/\b(somewhere|anywhere|nearby|please|now|here|there|out|eat)\b/', ' ', $remainder);
+        $remainder = preg_replace('/\b(somewhere|anywhere|nearby|please|now|here|there|out|eat|free|cheap|from|our|we|son|sons|daughter|daughters|boy|girl|boys|girls)\b/', ' ', $remainder);
         $remainder = trim(preg_replace('/\s+/', ' ', (string) $remainder));
 
         return $remainder !== '';
@@ -281,5 +315,107 @@ class IntentParser
         }
 
         return false;
+    }
+
+    private const NUMBER_WORDS = [
+        'one' => 1, 'two' => 2, 'three' => 3, 'four' => 4, 'five' => 5, 'six' => 6, 'seven' => 7,
+        'eight' => 8, 'nine' => 9, 'ten' => 10, 'eleven' => 11, 'twelve' => 12, 'thirteen' => 13,
+        'fourteen' => 14, 'fifteen' => 15, 'sixteen' => 16, 'seventeen' => 17, 'twenty' => 20, 'thirty' => 30,
+    ];
+
+    /** Things that have ages and are not children. */
+    private const NOT_A_CHILD = [
+        'building', 'house', 'church', 'temple', 'tree', 'bridge', 'wine', 'whisky', 'whiskey', 'cheese',
+        'tradition', 'company', 'shop', 'restaurant', 'market', 'castle', 'palace', 'monument', 'site', 'city',
+        'bar', 'pub', 'brand', 'recipe', 'bakery', 'garden', 'museum', 'statue', 'ship', 'boat', 'car', 'tower',
+    ];
+
+    /** @return array{ages: list<int>, family: bool, phrases: list<string>, teens: bool} */
+    private function childAges(string $text): array
+    {
+        $number = '(\d{1,2}|'.implode('|', array_keys(self::NUMBER_WORDS)).')';
+        $ages = [];
+        $phrases = [];
+        $family = false;
+
+        if (preg_match_all('/\b'.$number.'[\s-]*(?:year|yr)s?[\s-]*olds?\b(?:\s+(\p{L}+))?/u', $text, $matches, PREG_SET_ORDER)) {
+            foreach ($matches as $m) {
+                $following = $m[2] ?? '';
+                if ($following !== '' && in_array($following, self::NOT_A_CHILD, true)) {
+                    continue;
+                }
+                $age = $this->toNumber($m[1]);
+                if ($age !== null && $age <= 17) {
+                    $ages[] = $age;
+                    $phrases[] = $following === '' ? $m[0] : rtrim(substr($m[0], 0, -strlen($following)));
+                }
+            }
+        }
+
+        if (preg_match_all('/\b(?:aged?|ages)\s+'.$number.'(?:\s*(?:and|&|-|to)\s*'.$number.')?\b/u', $text, $matches, PREG_SET_ORDER)) {
+            $mentionsChild = preg_match('/\b(kids?|child|children|son|daughter|boy|girl|toddler|teen|teens|teenagers?|family)\b/u', $text) === 1;
+            foreach ($matches as $m) {
+                if (! $mentionsChild && ! preg_match('/\b(my|our)\b/u', $text)) {
+                    continue;
+                }
+                foreach ([$m[1] ?? null, $m[2] ?? null] as $raw) {
+                    $age = $raw === null ? null : $this->toNumber($raw);
+                    if ($age !== null && $age <= 17) {
+                        $ages[] = $age;
+                    }
+                }
+                $phrases[] = $m[0];
+            }
+        }
+
+        if (preg_match('/\b(teens|teenagers?)\b/u', $text, $m)) {
+            $family = true;
+            $ages[] = 13;
+            $phrases[] = $m[0];
+        }
+
+        $ages = array_values(array_unique($ages));
+        sort($ages);
+
+        return ['ages' => $ages, 'family' => $family || $ages !== [], 'phrases' => $phrases, 'teens' => $family && count($ages) === 1 && $ages[0] === 13];
+    }
+
+    /** @return array{minutes: int, mode: ?string, phrase: string}|null */
+    private function travelLimit(string $text): ?array
+    {
+        $number = '(\d{1,3}|'.implode('|', array_keys(self::NUMBER_WORDS)).')';
+        $patterns = [
+            '/\bwithin\s+(?:a\s+)?'.$number.'\s*(?:minutes?|mins?)(?:\s+(walk|walking|on foot|drive|by car|by taxi|by transit|by train|by metro))?(?:\s+(?:of|from)\s+(?:me|here|my hotel))?/u',
+            '/\b(?:a\s+)?'.$number.'[\s-]*(?:minutes?|mins?)[\s-]+(walk|walking|drive|ride|away)\b(?:\s+(?:of|from)\s+(?:me|here|my hotel))?/u',
+        ];
+
+        foreach ($patterns as $pattern) {
+            if (preg_match($pattern, $text, $m)) {
+                $minutes = $this->toNumber($m[1]);
+                if ($minutes === null || $minutes <= 0) {
+                    continue;
+                }
+                $word = $m[2] ?? '';
+                $mode = match (true) {
+                    in_array($word, ['walk', 'walking', 'on foot'], true) => 'walk',
+                    in_array($word, ['drive', 'by car', 'by taxi', 'ride'], true) => 'drive',
+                    in_array($word, ['by transit', 'by train', 'by metro'], true) => 'transit',
+                    default => null,
+                };
+
+                return ['minutes' => $minutes, 'mode' => $mode, 'phrase' => $m[0]];
+            }
+        }
+
+        return null;
+    }
+
+    private function toNumber(string $raw): ?int
+    {
+        if (ctype_digit($raw)) {
+            return (int) $raw;
+        }
+
+        return self::NUMBER_WORDS[$raw] ?? null;
     }
 }

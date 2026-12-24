@@ -46,6 +46,7 @@ import {
 import { toFitReasons, WhyThisFits } from '../../src/components/WhyThisFits';
 import { confirmAction, showAlert } from '../../src/lib/alert';
 import { clock, minutesLabel, relatedLabel, sourceLabel, titleCase } from '../../src/lib/format';
+import { closingLabel, venueTimeZone, visitFitsNow } from '../../src/lib/closingTime';
 import { registerForPush } from '../../src/lib/push';
 import { shareExperience } from '../../src/lib/share';
 import { useSession } from '../../src/store/session';
@@ -147,6 +148,15 @@ export default function ExperienceScreen() {
   const status = openingStatus(dynamic.opening_hours.known, dynamic.opening_hours.open_now, dynamic.opening_hours.closes_at);
 
   const timezone = journey?.destination.timezone ?? session.destinationTimezone ?? 'UTC';
+  /* The venue's own clock: the device's zone, or a journey in another city,
+     must never decide what "Closes 18:00" means. */
+  const venueZone = venueTimeZone({
+    venue: dynamic.opening_hours.timezone,
+    journeyDestinationName: journey?.destination.name,
+    journeyTimeZone: journey?.destination.timezone,
+    venueDestinationName: descriptive.destination,
+  });
+  const closesLabel = closingLabel(dynamic.opening_hours.closes_at, venueZone);
   const firstDay = dayForStay(journey?.starts_on, journey?.ends_on, timezone);
 
   const closePlanning = () => {
@@ -364,12 +374,15 @@ export default function ExperienceScreen() {
             <View style={{ padding: space.md, gap: space.md }}>
               <Row justify="space-between" align="center">
                 <StatusPill kind={status} />
-                {dynamic.opening_hours.closes_at && !dynamic.opening_hours.always_open && status !== 'closed' ? (
+                {closesLabel && !dynamic.opening_hours.always_open && status !== 'closed' ? (
                   <T variant="small" color={colors.text.secondary}>
-                    Closes {clock(dynamic.opening_hours.closes_at)}
+                    {closesLabel}
                   </T>
                 ) : null}
               </Row>
+              {status !== 'closed' && visitFitsNow(dynamic.opening_hours.fits_before_close) === 'too_late' ? (
+                <Note tone="warning">Not enough time to get there and visit before it closes today.</Note>
+              ) : null}
 
               <Divider />
 
