@@ -171,6 +171,22 @@ None: the baseline was 813/813 on both engines. `npm run audit:production` repor
 8. The paid-booking and restore writers are covered by existing tests, not new ones.
 9. Old plans are not auto-repaired. Historical bad plans keep showing their hard conflicts (G02), which is the intended behaviour.
 
+## PR #99 follow-up (24 Dec 2026)
+
+The final remediation pass is documented in `docs/qa/pr99-followup/`:
+- remediation report;
+- regression register;
+- technical decisions;
+- release readiness;
+- rollback plan.
+
+In short:
+- **PR99-01 / 02 / 06.** Dinner is placed only in real gaps of the traveller's day with verified hours. The remaining daily budget is a hard cap for known costs in minor units; unknown prices are reported, never zero. Markets, dessert shops, food tours and cooking classes are never a dinner.
+- **PR99-03.** "Within N minutes" is applied to the whole candidate pool before ranking and the result limit, only from a real origin. Coverage metadata comes with it; driving is reported as unsupported.
+- **PR99-04.** Recovery after a lost response asks `GET trips/{trip}/generation-operations/{operation}`; it no longer infers success from a changed itinerary. A fenced lease means a superseded worker cannot publish. This supersedes risk 3 below: a build past 300 s is now fenced rather than double-published.
+- **PR99-05.** Onboarding asks for optional child ages, one per child. The server keeps them consistent with the number of children, and per-request snapshots keep only a count.
+- **G22 / G23.** Covered in the real UI. The tests found and fixed a double-tap double build and an unlabelled clear control. Device-only scenarios are BLOCKED.
+
 ## Rollback
 
 - Before commit: `git checkout main`, and remove the untracked files listed in the PR summary.

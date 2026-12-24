@@ -1,0 +1,42 @@
+ID,Requirement,Test,Status,Evidence
+D01-D09,PR99-01 dinner inside the effective window (day start/end, anchors, bookings, locks, travel, buffers, full duration, hours),DinnerBudgetAndDiningTest::test_d01..test_d09,PASS,"PostgreSQL + MariaDB full suites; CI api/api-mariadb"
+BUD01-BUD10,PR99-02 remaining daily budget in minor units; unknown price never zero; bookings counted once; currency mismatch,DinnerBudgetAndDiningTest::test_bud01..test_bud10; Unit/DinnerRulesTest,PASS,"BUD04 (per-group price) covered via booking totals: catalogue has no per-group price field"
+DIN01-DIN04,PR99-06 dining eligibility excludes markets / dessert / food tours / cooking classes,DinnerBudgetAndDiningTest::test_din01..test_din04,PASS,
+DIN05,PR99-06 romantic preference moves the dinner choice,DinnerBudgetAndDiningTest::test_din05_romantic_goal_prefers_the_romantic_restaurant,PASS,"Baseline (no romance) picks the other restaurant; romance stated flips it"
+DIN06,PR99-06 unknown opening hours never offered for dinner,DinnerBudgetAndDiningTest::test_din_unknown_opening_hours_are_not_offered_for_dinner,PASS,
+DIN07,PR99-06 a non-meal food stop does not satisfy dinner,PreferencesAndSearchTest::test_g19_* (from 6843e63),PASS,
+DIN08,PR99-06 romantic without evidence is partially met,DinnerBudgetAndDiningTest::test_din08_romantic_request_without_evidence_is_partially_met,PASS,
+DIN09,PR99-06 pace limit and no duplicates with dinner,DinnerBudgetAndDiningTest::test_din09_*,PASS,
+SEARCH01,PR99-03 reachable lower-ranked venues survive (42 far famous / 8 near),TravelLimitedSearchTest::test_search01_lower_ranked_venues_within_reach_are_returned,PASS,"Benchmark: main returns 0 for 'History within 20 minutes' from a known origin; branch returns 12"
+SEARCH02-03,PR99-03 inclusive limit (20 in / 22 out),TravelLimitedSearchTest::test_search02_03_limit_is_inclusive,PASS,
+SEARCH04,PR99-03 unknown travel time never eligible,TravelLimitedSearchTest::test_search04_unknown_travel_time_is_not_eligible,PASS,
+SEARCH05,PR99-03 missing / city-only origin explained,TravelLimitedSearchTest::test_search05_missing_origin_is_explained; PreferencesAndSearchTest::test_g21,PASS,
+SEARCH06,PR99-03 Free + Kids + travel together,TravelLimitedSearchTest::test_search06_all_hard_constraints_hold_together,PASS,
+SEARCH07,PR99-03 honest empty state,TravelLimitedSearchTest::test_search07_no_valid_results_is_an_honest_empty_state,PASS,
+SEARCH08,PR99-03 primary is one of the results,TravelLimitedSearchTest::test_search01 (primary assertion),PASS,
+SEARCH09,PR99-03 page sizes consistent (prefix / counts),TravelLimitedSearchTest::test_search09_limits_are_consistent,PASS,
+SEARCH10,PR99-03 routing failure degrades transparently,TravelLimitedSearchTest::test_search10_routing_failure_degrades_transparently,PASS,
+SEARCH11,PR99-03 explicit category not relaxed,TravelLimitedSearchTest::test_search11_explicit_category_is_not_relaxed,PASS,
+SEARCH-MODE,PR99-03 explicit walking honoured; driving not answered with walking,TravelLimitedSearchTest::test_search_explicit_modes_are_respected; Unit/IntentParserAgeAndTravelTest::test_walking_and_driving_suffixes_leave_no_fragment,PASS,"Driving reported as mode_unsupported (no driving router)"
+GEN01,PR99-04 dropped answer recovered from this operation's status,generation-fixes.spec.ts GEN01; generation-safety.spec.ts committed-then-lost,PASS,
+GEN02,PR99-04 unknown operation resent with the same id,generation-fixes.spec.ts GEN02; generation-safety.spec.ts lost-before-commit / timeout,PASS,
+GEN03-04,PR99-04 status endpoint scoped to actor and trip,GenerationReviewAgreementTest::test_gen_operation_status_is_bound_to_the_operation_actor_and_trip,PASS,
+GEN05,PR99-04 operation id reused with a different payload rejected,GenerationReviewAgreementTest::test_gen_operation_reused_with_a_different_payload_is_rejected; generation-fixes.spec.ts GEN05,PASS,
+GEN06-07,PR99-04 superseded worker publishes nothing; previous plan current,GenerationReviewAgreementTest::test_gen_superseded_generation_publishes_nothing,PASS,
+GEN08,PR99-04 in-progress attempt never built twice,GenerationReviewAgreementTest::test_gen_attempt_in_progress_is_not_built_twice; generation-fixes.spec.ts GEN08,PASS,
+GEN09,PR99-04 a changed current plan is never taken as this build,generation-fixes.spec.ts GEN09,PASS,"Inference removed from generationRequest.ts"
+GEN10,PR99-04 simultaneous attempts in separate processes publish once,GenerationLeaseConcurrencyTest::test_gen10_simultaneous_attempts_publish_once,PASS,"Separate PHP processes and DB connections; PostgreSQL and MariaDB"
+GEN11,PR99-04 stale-taken-over worker cannot commit,GenerationLeaseConcurrencyTest::test_gen11_superseded_worker_cannot_commit,PASS,"Separate processes; PostgreSQL and MariaDB"
+FAM01-02,PR99-05 ages persist; optional,ChildAgeJourneyTest::test_fam01_02_ages_persist_and_are_optional,PASS,
+FAM03,PR99-05 invalid ages rejected,ChildAgeJourneyTest::test_fam03_invalid_ages_are_rejected,PASS,
+FAM04-05,PR99-05 obsolete ages removed / cleared,ChildAgeJourneyTest::test_fam04_05_obsolete_ages_are_removed,PASS,
+FAM06,PR99-05 updates keep or replace ages,ChildAgeJourneyTest::test_fam06_updates_keep_or_replace_ages,PASS,
+FAM07,PR99-05 legacy journeys compatible,ChildAgeJourneyTest::test_fam07_legacy_journey_without_ages_is_compatible,PASS,
+FAM08,PR99-05 ages not in snapshots or logs,ChildAgeJourneyTest::test_fam08_ages_stay_out_of_snapshots_and_logs,PASS,"Context snapshot now stores child_ages_given count only"
+FAM09,PR99-05 onboarding UI end to end with the real seeded API,child-ages.spec.ts FAM09,PASS,"phone + small phone; fresh export; isolated DB experience_test_pr99_browser"
+G22,Rapid search switching in the real UI,search-switching.spec.ts (10 tests incl. 1 real-API),PASS,"Found and fixed: clear control lacked a button role"
+G23-WEB,Build safety in the real trip screen,generation-safety.spec.ts (9 tests),PASS,"Found and fixed: double tap built two plans"
+G23-DEVICE,"App backgrounded mid-build, OS network switch, real cellular latency",none,BLOCKED,"Needs a physical device or simulator run; not executed here"
+SCEN-A,London family slow pace,TravellerScenarioTest::test_scenario_a_london_family_slow_pace,PASS,
+SCEN-B,Paris romantic dinner and sunset,TravellerScenarioTest::test_scenario_b_paris_romantic_dinner_and_sunset; test_scenario_b_without_inventory_does_not_fabricate_a_dinner,PASS,
+SCEN-C,Bangkok food and temples,GenerationReviewAgreementTest::test_g01; test_g02,PASS,"Historical invalid fixture preserved"
