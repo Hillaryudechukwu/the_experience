@@ -13,6 +13,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class JourneyController extends ApiController
 {
@@ -49,6 +50,7 @@ class JourneyController extends ApiController
         $this->assertPlannableSpan($data['starts_on'] ?? null, $data['ends_on'] ?? null, 'ends_on');
         $actor = $this->actor($request);
 
+        $data = $this->withConsistentChildAges($data, null);
         $journey = Journey::create(array_merge($actor->ownerAttributes(), $data, [
             'mission_goals' => $this->missions->interpret($data['mission_text'] ?? null, $data['reason']),
             'mission_interpreted_by' => 'rules',
@@ -94,7 +96,7 @@ class JourneyController extends ApiController
         $model = $this->find($request, $journey);
         $data = $request->validate($this->rules(partial: true));
 
-        $model->fill($data);
+        $model->fill($this->withConsistentChildAges($data, $model));
         $this->assertPlannableSpan($model->starts_on, $model->ends_on, 'ends_on');
 
         if (array_key_exists('mission_text', $data) || array_key_exists('reason', $data)) {
@@ -167,6 +169,30 @@ class JourneyController extends ApiController
         return response()->json(['status' => 'deleted']);
     }
 
+    /**
+     * Ages belong to children: more ages than children is refused, fewer
+     * children than stored ages drops the extra ones, and no children
+     * clears them. Leaving ages out of an update keeps the ones stored.
+     */
+    private function withConsistentChildAges(array $data, ?Journey $existing): array
+    {
+        $children = (int) ($data['children'] ?? $existing?->children ?? 0);
+        $sent = array_key_exists('child_ages', $data);
+        $ages = array_values(array_map('intval', (array) ($sent ? ($data['child_ages'] ?? []) : ($existing?->child_ages ?? []))));
+
+        if ($sent && count($ages) > $children) {
+            throw ValidationException::withMessages([
+                'child_ages' => sprintf('Give at most one age per child (%d).', $children),
+            ]);
+        }
+
+        if ($sent || array_key_exists('children', $data)) {
+            $data['child_ages'] = $children === 0 ? [] : array_slice($ages, 0, $children);
+        }
+
+        return $data;
+    }
+
     /** Naive datetimes are destination-local; offset-bearing ones are taken as given. */
     private function toUtc(string $value, string $timezone): CarbonImmutable
     {
@@ -194,8 +220,10 @@ class JourneyController extends ApiController
             'ends_on' => ['sometimes', 'nullable', 'date', 'after_or_equal:starts_on'],
             'adults' => ['sometimes', 'integer', 'min:1', 'max:20'],
             'children' => ['sometimes', 'integer', 'min:0', 'max:20'],
-            'child_ages' => ['sometimes', 'array'],
-            'child_ages.*' => ['integer', 'min:0', 'max:18'],
+            /* Optional, one per child at most, ages only (never names or
+               birth dates). Used to leave out venues a child may not enter. */
+            'child_ages' => ['sometimes', 'nullable', 'array', 'max:20'],
+            'child_ages.*' => ['integer', 'min:0', 'max:17'],
             'familiarity' => ['sometimes', Rule::in(['never', 'once', 'few', 'well'])],
             'budget_total_minor' => ['sometimes', 'nullable', 'integer', 'min:0'],
             'daily_budget_minor' => ['sometimes', 'nullable', 'integer', 'min:0'],

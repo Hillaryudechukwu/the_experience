@@ -18,6 +18,9 @@ type Draft = {
   /* True while adults is 2 only because a couple reason raised it. */
   adultsBumped: boolean;
   children: number;
+  /* One optional age per child, in order; null means not given. Ages only:
+     never names or birth dates. Kept the same length as children. */
+  childAges: (number | null)[];
   startsOn: string | null;
   endsOn: string | null;
   pace: 'slow' | 'moderate' | 'fast';
@@ -35,12 +38,32 @@ const initial = {
   adults: 1,
   adultsBumped: false,
   children: 0,
+  childAges: [] as (number | null)[],
   startsOn: null as string | null,
   endsOn: null as string | null,
   pace: 'moderate' as const,
   budget: 'moderate' as const,
   touristStyle: 60,
 };
+
+/** Resize the ages to the number of children: extra ages go, new children start unset. */
+export function agesForChildren(ages: (number | null)[], children: number): (number | null)[] {
+  const count = Math.max(0, Math.floor(children));
+  return Array.from({ length: count }, (_, index) => ages[index] ?? null);
+}
+
+/** A typed age, or null when blank or not a child's age (0 to 17). */
+export function parseChildAge(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^\d{1,2}$/.test(trimmed)) return null;
+  const age = Number(trimmed);
+  return age >= 0 && age <= 17 ? age : null;
+}
+
+/** What is sent: only the ages given, never more than one per child. */
+export function childAgesForRequest(ages: (number | null)[], children: number): number[] {
+  return agesForChildren(ages, children).filter((age): age is number => age !== null);
+}
 
 export const useOnboardingDraft = create<Draft>((set) => ({
   ...initial,

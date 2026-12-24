@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Pressable, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Pressable, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { useCreateJourney, useUpdateProfile } from '../../src/api/hooks';
@@ -8,7 +8,7 @@ import { OnboardingChrome, OnboardingIntro } from '../../src/components/Onboardi
 import { Button, Gutter, Note, Row, Screen, SectionHeader, T } from '../../src/components/primitives';
 import { DateRangeCalendar } from '../../src/components/DateRangeCalendar';
 import { isoDate, stayBounds, stayRangeLabel } from '../../src/lib/format';
-import { useOnboardingDraft } from '../../src/store/draft';
+import { agesForChildren, childAgesForRequest, parseChildAge, useOnboardingDraft } from '../../src/store/draft';
 import { useSession } from '../../src/store/session';
 import { radius, space, useTheme } from '../../src/theme';
 
@@ -80,6 +80,7 @@ export default function TravelStyle() {
           familiarity: draft.familiarity,
           adults: draft.adults,
           children: draft.children,
+          child_ages: childAgesForRequest(draft.childAges, draft.children),
           starts_on,
           ends_on,
           ...(draft.mission.trim() ? { mission_text: draft.mission.trim() } : {}),
@@ -169,8 +170,19 @@ export default function TravelStyle() {
         <SectionHeader title="Who is travelling?" />
         <Row gap={space.xl}>
           <Counter label="Adults" value={draft.adults} min={1} onChange={(adults) => draft.set({ adults, adultsBumped: false })} />
-          <Counter label="Children" value={draft.children} min={0} onChange={(children) => draft.set({ children })} />
+          <Counter
+            label="Children"
+            value={draft.children}
+            min={0}
+            onChange={(children) => draft.set({ children, childAges: agesForChildren(draft.childAges, children) })}
+          />
         </Row>
+        {draft.children > 0 ? (
+          <ChildAges
+            ages={agesForChildren(draft.childAges, draft.children)}
+            onChange={(childAges) => draft.set({ childAges })}
+          />
+        ) : null}
       </Gutter>
 
       {error ? (
@@ -241,6 +253,76 @@ function Choice({
         </T>
       ) : null}
     </Pressable>
+  );
+}
+
+/**
+ * One optional age box per child. Ages only leave out places a child may not
+ * enter; leaving a box blank is fine and nothing is assumed.
+ */
+function ChildAges({ ages, onChange }: { ages: (number | null)[]; onChange: (ages: (number | null)[]) => void }) {
+  const colors = useTheme();
+  const [typed, setTyped] = useState<Record<number, string>>({});
+
+  /* A child removed takes its typed text with it, so a child added back starts blank. */
+  useEffect(() => {
+    setTyped((current) =>
+      Object.fromEntries(Object.entries(current).filter(([index]) => Number(index) < ages.length)),
+    );
+  }, [ages.length]);
+
+  return (
+    <View style={{ marginTop: space.md, gap: space.sm }}>
+      <T variant="caption" color={colors.text.secondary}>
+        Ages are optional. We only use them to leave out places with an age limit. Leave blank to skip.
+      </T>
+      <Row gap={space.sm} wrap>
+        {ages.map((age, index) => {
+          const text = typed[index] ?? (age === null ? '' : String(age));
+          const invalid = text.trim() !== '' && parseChildAge(text) === null;
+
+          return (
+            <View key={index} style={{ gap: 4, minWidth: 96 }}>
+              <T variant="small" color={colors.text.secondary}>
+                Child {index + 1}
+              </T>
+              <TextInput
+                accessibilityLabel={`Age of child ${index + 1} (optional)`}
+                accessibilityHint="Between 0 and 17. Leave blank to skip."
+                placeholder="Age"
+                placeholderTextColor={colors.text.tertiary}
+                keyboardType="number-pad"
+                inputMode="numeric"
+                maxLength={2}
+                value={text}
+                onChangeText={(value) => {
+                  setTyped((current) => ({ ...current, [index]: value }));
+                  const next = [...ages];
+                  next[index] = parseChildAge(value);
+                  onChange(next);
+                }}
+                style={{
+                  paddingVertical: 10,
+                  paddingHorizontal: space.sm,
+                  borderRadius: radius.control,
+                  borderWidth: 1,
+                  borderColor: invalid ? colors.status.warning : colors.border.subtle,
+                  backgroundColor: colors.background.elevated,
+                  color: colors.text.primary,
+                  fontFamily: 'Inter_400Regular',
+                  fontSize: 16,
+                }}
+              />
+              {invalid ? (
+                <T variant="caption" color={colors.text.tertiary}>
+                  Use 0 to 17
+                </T>
+              ) : null}
+            </View>
+          );
+        })}
+      </Row>
+    </View>
   );
 }
 
