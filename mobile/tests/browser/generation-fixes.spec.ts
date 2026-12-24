@@ -113,59 +113,106 @@ test.describe('safe generation retry (unit, G23)', () => {
   const dropped = { status: 0, body: null };
   const running = { status: 409, body: { code: 'generation_in_progress' } };
 
-  test('a dropped answer whose build finished is recovered without a second send', async () => {
+  const status = (s: 'completed' | 'in_progress' | 'failed' | 'unknown', id: string | null = null) => ({
+    status: s,
+    itinerary_id: id,
+  });
+
+  test('GEN01: a dropped answer whose build finished is recovered from the operation status', async () => {
     const sent: string[] = [];
+    const asked: string[] = [];
     const outcome = await generateWithRecovery({
       operationId: 'op-1',
-      previousItineraryId: 'old',
       wait: noWait,
       post: async (id) => {
         sent.push(id);
         throw dropped;
       },
-      currentItineraryId: async () => 'new',
+      operationStatus: async (id) => {
+        asked.push(id);
+        return status('completed', 'made-by-op-1');
+      },
     });
 
-    expect(outcome).toEqual({ kind: 'recovered', itineraryId: 'new' });
+    expect(outcome).toEqual({ kind: 'recovered', itineraryId: 'made-by-op-1' });
     expect(sent).toEqual(['op-1']);
+    expect(asked).toEqual(['op-1']);
   });
 
-  test('a dropped answer with nothing saved resends the same operation id', async () => {
+  test('GEN02: a dropped answer the server does not know resends the same operation id', async () => {
     const sent: string[] = [];
     const outcome = await generateWithRecovery({
       operationId: 'op-2',
-      previousItineraryId: 'old',
       wait: noWait,
       post: async (id) => {
         sent.push(id);
         if (sent.length === 1) throw dropped;
         return 'plan';
       },
-      currentItineraryId: async () => 'old',
+      operationStatus: async () => status('unknown'),
     });
 
     expect(outcome).toEqual({ kind: 'built', result: 'plan' });
     expect(sent).toEqual(['op-2', 'op-2']);
   });
 
-  test('still running waits, then looks again before resending', async () => {
+  test('GEN08: still running waits and asks again, without a second send', async () => {
     const waits: number[] = [];
-    let looks = 0;
+    let asks = 0;
+    let sends = 0;
     const outcome = await generateWithRecovery({
       operationId: 'op-3',
-      previousItineraryId: null,
       retryDelayMs: 50,
+      maxRetries: 3,
       wait: async (ms) => {
         waits.push(ms);
       },
       post: async () => {
+        sends++;
         throw running;
       },
-      currentItineraryId: async () => (++looks >= 2 ? 'built-meanwhile' : null),
+      operationStatus: async () => (++asks >= 2 ? status('completed', 'built-meanwhile') : status('in_progress')),
     });
 
     expect(outcome).toEqual({ kind: 'recovered', itineraryId: 'built-meanwhile' });
-    expect(waits).toEqual([50]);
+    expect(sends).toBe(1);
+    expect(waits).toEqual([50, 50]);
+  });
+
+  test('GEN09: a failed operation is resent with its own id, never matched to whatever plan is current', async () => {
+    const sent: string[] = [];
+    const outcome = await generateWithRecovery({
+      operationId: 'op-9',
+      wait: noWait,
+      post: async (id) => {
+        sent.push(id);
+        if (sent.length === 1) throw dropped;
+        return 'replayed-plan';
+      },
+      operationStatus: async () => status('failed'),
+    });
+
+    expect(outcome).toEqual({ kind: 'built', result: 'replayed-plan' });
+    expect(sent).toEqual(['op-9', 'op-9']);
+  });
+
+  test('a status check that fails falls back to resending the same id, never to guessing', async () => {
+    const sent: string[] = [];
+    const outcome = await generateWithRecovery({
+      operationId: 'op-7',
+      wait: noWait,
+      post: async (id) => {
+        sent.push(id);
+        if (sent.length === 1) throw dropped;
+        return 'plan';
+      },
+      operationStatus: async () => {
+        throw dropped;
+      },
+    });
+
+    expect(outcome).toEqual({ kind: 'built', result: 'plan' });
+    expect(sent).toEqual(['op-7', 'op-7']);
   });
 
   test('a real answer is not retried', async () => {
@@ -174,15 +221,31 @@ test.describe('safe generation retry (unit, G23)', () => {
     await expect(
       generateWithRecovery({
         operationId: 'op-4',
-        previousItineraryId: null,
         wait: noWait,
         post: async () => {
           sends++;
           throw refused;
         },
-        currentItineraryId: async () => null,
+        operationStatus: async () => status('unknown'),
       }),
     ).rejects.toBe(refused);
+    expect(sends).toBe(1);
+  });
+
+  test('GEN05: an operation id reused for a different request is an answer, not a retry', async () => {
+    let sends = 0;
+    const reused = { status: 409, body: { code: 'operation_reused' } };
+    await expect(
+      generateWithRecovery({
+        operationId: 'op-r',
+        wait: noWait,
+        post: async () => {
+          sends++;
+          throw reused;
+        },
+        operationStatus: async () => status('unknown'),
+      }),
+    ).rejects.toBe(reused);
     expect(sends).toBe(1);
   });
 
@@ -191,14 +254,13 @@ test.describe('safe generation retry (unit, G23)', () => {
     await expect(
       generateWithRecovery({
         operationId: 'op-5',
-        previousItineraryId: 'old',
         wait: noWait,
         maxRetries: 2,
         post: async () => {
           sends++;
           throw dropped;
         },
-        currentItineraryId: async () => 'old',
+        operationStatus: async () => status('unknown'),
       }),
     ).rejects.toBe(dropped);
     expect(sends).toBe(3);
@@ -210,6 +272,7 @@ test.describe('safe generation retry (unit, G23)', () => {
     expect(isDroppedResponse({ status: 422 })).toBe(false);
     expect(isStillRunning(running)).toBe(true);
     expect(isStillRunning({ status: 409, body: { code: 'operation_reused' } })).toBe(false);
+    expect(isStillRunning({ status: 409, body: { code: 'generation_superseded' } })).toBe(true);
     expect(SLOW_BUILD_MESSAGE).not.toMatch(/%|\d+ ?percent/);
   });
 });
@@ -231,23 +294,5 @@ test.describe('review findings after the independent review', () => {
     expect(issuesForItem(review, 'a')).toEqual(['Travel time could not be checked']);
     expect(issuesForItem(review, 'b')).toEqual(['Travel time could not be checked']);
     expect(issuesForItem(review, 'c')).toEqual([]);
-  });
-
-  test('an unknown starting plan never turns an old plan into a recovered build', async () => {
-    const sent: string[] = [];
-    const outcome = await generateWithRecovery({
-      operationId: 'op-6',
-      previousItineraryId: undefined,
-      wait: async () => {},
-      post: async (id) => {
-        sent.push(id);
-        if (sent.length === 1) throw { status: 0, body: null };
-        return 'replayed-plan';
-      },
-      currentItineraryId: async () => 'old-plan',
-    });
-
-    expect(outcome).toEqual({ kind: 'built', result: 'replayed-plan' });
-    expect(sent).toEqual(['op-6', 'op-6']);
   });
 });

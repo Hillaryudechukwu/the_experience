@@ -30,6 +30,7 @@ use App\Domains\Trips\Models\Itinerary;
 use App\Domains\Trips\Models\ItineraryItem;
 use App\Domains\Trips\Models\Trip;
 use Carbon\CarbonImmutable;
+use Closure;
 use DomainException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -58,7 +59,13 @@ class ItineraryPlanner
 
     private int $providerCalls = 0;
 
-    public function generate(Actor $actor, Trip $trip, array $options = []): Itinerary
+    /**
+     * @param  Closure(Itinerary): void|null  $beforePublish  runs inside the publishing
+     *                                                       transaction, after the plan is verified and before it becomes
+     *                                                       current; throwing rolls the whole plan back. Used to fence a
+     *                                                       retried operation so a superseded worker cannot publish.
+     */
+    public function generate(Actor $actor, Trip $trip, array $options = [], ?Closure $beforePublish = null): Itinerary
     {
         $this->legs = [];
         $this->providerCalls = 0;
@@ -135,7 +142,7 @@ class ItineraryPlanner
             'routing_legs' => count($this->legs),
         ];
 
-        return $this->persist($trip, $plans, $journey, (bool) ($options['make_current'] ?? true), $basisIdentity, $metrics);
+        return $this->persist($trip, $plans, $journey, (bool) ($options['make_current'] ?? true), $basisIdentity, $metrics, $beforePublish);
     }
 
     /**
@@ -1006,7 +1013,7 @@ class ItineraryPlanner
      * @param  array{0: string, 1: int}|null  $basis  current plan id and revision when generation began
      * @param  array<string, int>  $metrics
      */
-    private function persist(Trip $trip, array $plans, Journey $journey, bool $makeCurrent = true, ?array $basis = null, array $metrics = []): Itinerary
+    private function persist(Trip $trip, array $plans, Journey $journey, bool $makeCurrent = true, ?array $basis = null, array $metrics = [], ?Closure $beforePublish = null): Itinerary
     {
         $this->assertNoAnchorConflicts($plans, $journey);
         $timezone = $journey->destination->timezone;
@@ -1031,7 +1038,7 @@ class ItineraryPlanner
             }
         }
 
-        $itinerary = DB::transaction(function () use ($trip, $plans, $makeCurrent, $basis, $placements, $metrics, $journey) {
+        $itinerary = DB::transaction(function () use ($trip, $plans, $makeCurrent, $basis, $placements, $metrics, $journey, $beforePublish) {
             // Serialise concurrent generations for one trip so they can't both claim the next version.
             $trip->newQuery()->whereKey($trip->getKey())->lockForUpdate()->first();
 
@@ -1089,6 +1096,10 @@ class ItineraryPlanner
             }
 
             $this->verifyPersisted($itinerary, $placements, $journey);
+
+            if ($beforePublish !== null) {
+                $beforePublish($itinerary);
+            }
 
             if ($makeCurrent) {
                 $trip->itineraries()->where('id', '!=', $itinerary->id)->update(['is_current' => false]);

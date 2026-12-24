@@ -446,6 +446,90 @@ class GenerationReviewAgreementTest extends TestCase
         $this->assertSame(1, Itinerary::query()->where('trip_id', $trip->id)->count());
     }
 
+    /** GEN03/GEN04: the status endpoint confirms the operation, scoped to caller and trip. */
+    public function test_gen_operation_status_is_bound_to_the_operation_actor_and_trip(): void
+    {
+        [$guest, $trip] = $this->bangkokFixture();
+        $headers = ['X-Guest-Token' => $guest->token];
+
+        $this->getJson("/api/trips/{$trip->id}/generation-operations/op-1", $headers)->assertOk()
+            ->assertJsonPath('data.status', 'unknown')->assertJsonPath('data.itinerary_id', null);
+
+        $made = $this->postJson("/api/trips/{$trip->id}/generate-itinerary", ['operation_id' => 'op-1'], $headers)->assertCreated()->json('data.id');
+
+        $status = $this->getJson("/api/trips/{$trip->id}/generation-operations/op-1", $headers)->assertOk()->json('data');
+        $this->assertSame(['operation_id' => 'op-1', 'status' => 'completed', 'itinerary_id' => $made, 'is_current' => true], $status);
+        $this->assertArrayNotHasKey('lease', $status);
+
+        /* A different operation on the same trip says nothing about this one. */
+        $this->getJson("/api/trips/{$trip->id}/generation-operations/op-2", $headers)->assertJsonPath('data.status', 'unknown');
+
+        /* Another traveller cannot read it, even with the same operation id. */
+        $other = GuestSession::create(['token' => Str::random(40)]);
+        $this->getJson("/api/trips/{$trip->id}/generation-operations/op-1", ['X-Guest-Token' => $other->token])->assertNotFound();
+    }
+
+    /** GEN05: an operation id reused for a different request is refused, and nothing is made. */
+    public function test_gen_operation_reused_with_a_different_payload_is_rejected(): void
+    {
+        [$guest, $trip] = $this->bangkokFixture();
+        $headers = ['X-Guest-Token' => $guest->token];
+        $this->postJson("/api/trips/{$trip->id}/generate-itinerary", ['operation_id' => 'op-r', 'from' => '2026-12-25', 'to' => '2026-12-25'], $headers)->assertCreated();
+
+        $this->postJson("/api/trips/{$trip->id}/generate-itinerary", ['operation_id' => 'op-r', 'from' => '2026-12-26', 'to' => '2026-12-26'], $headers)
+            ->assertStatus(409)->assertJsonPath('code', 'operation_reused')->assertJsonPath('retryable', false);
+        $this->assertSame(1, Itinerary::query()->where('trip_id', $trip->id)->count());
+    }
+
+    /** GEN06/GEN07: a worker whose operation was taken over rolls back; the previous plan stays current. */
+    public function test_gen_superseded_generation_publishes_nothing(): void
+    {
+        [$guest, $trip] = $this->bangkokFixture();
+        $headers = ['X-Guest-Token' => $guest->token];
+        $previous = $this->postJson("/api/trips/{$trip->id}/generate-itinerary", ['operation_id' => 'op-old'], $headers)->assertCreated()->json('data.id');
+
+        /* While this build is saving, another worker takes the operation over. */
+        ItineraryItem::saving(function () {
+            if (app()->bound('test.take_over')) {
+                IdempotencyKey::where('scope', 'generate-itinerary')->where('status', 'in_progress')
+                    ->update(['response' => json_encode(['lease' => 'someone-else'])]);
+            }
+        });
+        app()->instance('test.take_over', true);
+        $this->postJson("/api/trips/{$trip->id}/generate-itinerary", ['operation_id' => 'op-new'], $headers)
+            ->assertStatus(409)->assertJsonPath('code', 'generation_superseded');
+        app()->forgetInstance('test.take_over');
+
+        $this->assertSame(1, Itinerary::query()->where('trip_id', $trip->id)->count(), 'The superseded plan rolled back entirely.');
+        $this->assertSame($previous, Itinerary::query()->where('trip_id', $trip->id)->where('is_current', true)->value('id'));
+        /* The loser recorded no result. (Here the takeover shares the loser's
+           connection and is rolled back with it; ownership across real
+           connections is GenerationLeaseConcurrencyTest::test_gen11.) */
+        $newKey = hash('sha256', (new Actor(guestSessionId: $guest->id))->key().'|'.$trip->id.'|op-new');
+        $this->assertNotSame('completed', IdempotencyKey::where('key', $newKey)->value('status'));
+    }
+
+    /** GEN08: an attempt still running answers "in progress", never a second build. */
+    public function test_gen_attempt_in_progress_is_not_built_twice(): void
+    {
+        [$guest, $trip] = $this->bangkokFixture();
+        $headers = ['X-Guest-Token' => $guest->token];
+        $actor = new Actor(guestSessionId: $guest->id);
+        IdempotencyKey::create([
+            'scope' => 'generate-itinerary',
+            'key' => hash('sha256', $actor->key().'|'.$trip->id.'|op-live'),
+            'request_hash' => hash('sha256', json_encode([], JSON_THROW_ON_ERROR)),
+            'status' => 'in_progress',
+            'locked_at' => CarbonImmutable::now()->subSeconds(20),
+            'response' => ['lease' => 'live-worker'],
+        ]);
+
+        $this->postJson("/api/trips/{$trip->id}/generate-itinerary", ['operation_id' => 'op-live'], $headers)
+            ->assertStatus(409)->assertJsonPath('code', 'generation_in_progress');
+        $this->getJson("/api/trips/{$trip->id}/generation-operations/op-live", $headers)->assertJsonPath('data.status', 'in_progress');
+        $this->assertSame(0, Itinerary::query()->where('trip_id', $trip->id)->count());
+    }
+
     /** G23 / metrics — provider calls are counted and each leg is asked once. */
     public function test_generation_records_latency_and_routing_call_counts(): void
     {

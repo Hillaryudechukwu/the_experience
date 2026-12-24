@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Domains\Bookings\Models\IdempotencyKey;
 use App\Domains\Bookings\Services\IdempotencyGuard;
+use App\Domains\Bookings\Services\IdempotencyLease;
+use App\Domains\Bookings\Services\LeaseLost;
 use App\Domains\Itineraries\Services\ItineraryDayPresenter;
 use App\Domains\Itineraries\Services\ItineraryPlanner;
 use App\Domains\Itineraries\Services\ItineraryReplanner;
@@ -76,9 +79,17 @@ class TripController extends ApiController
             $this->assertPlannableSpan($options['from'], $options['to'], 'to');
         }
 
-        $generate = function () use ($request, $model, $options): Itinerary {
+        $generate = function (?IdempotencyLease $lease = null) use ($request, $model, $options): Itinerary {
             $previous = $model->currentItinerary()?->load(['days.items', 'trip.journey.destination']);
-            $itinerary = $this->planner->generate($this->actor($request), $model, $options);
+            /* Fenced: the result is recorded as this operation's in the same
+               transaction that publishes it, and only if this worker still
+               owns the operation. A worker taken over as stale rolls back. */
+            $itinerary = $this->planner->generate(
+                $this->actor($request),
+                $model,
+                $options,
+                $lease === null ? null : fn (Itinerary $plan) => $lease->completeWithin(['itinerary_id' => (string) $plan->id]),
+            );
             $mapped = $this->repeatAcks->remap($previous, $itinerary->load(['days.items', 'trip.journey.destination']));
             if ($mapped !== []) {
                 $itinerary->update(['repeat_acknowledgements' => $mapped]);
@@ -98,12 +109,19 @@ class TripController extends ApiController
                     'generate-itinerary',
                     hash('sha256', $this->actor($request)->key().'|'.$model->id.'|'.$operationId),
                     $options,
-                    fn () => ['itinerary_id' => (string) $generate()->id],
+                    fn (IdempotencyLease $lease) => ['itinerary_id' => (string) $generate($lease)->id],
                     null,
                     /* A build is bounded well under this; a key still in
                        progress after it belongs to a process that died. */
                     self::GENERATION_STALE_AFTER_SECONDS,
+                    leased: true,
                 );
+            } catch (LeaseLost) {
+                return response()->json([
+                    'code' => 'generation_superseded',
+                    'message' => 'A newer attempt took over this plan. Check your trip for the result.',
+                    'retryable' => true,
+                ], 409);
             } catch (\Illuminate\Http\Exceptions\HttpResponseException|\PDOException $e) {
                 throw $e;
             } catch (\RuntimeException $e) {
@@ -127,6 +145,33 @@ class TripController extends ApiController
             'data' => $this->presentItinerary($itinerary->fresh(['days.items'])),
             'meta' => ['replayed' => $replayed],
         ], $replayed ? 200 : 201);
+    }
+
+    /**
+     * Where one generation request stands, for a client that lost the
+     * response. Scoped to the caller and the trip by the same key the
+     * request used, so another traveller's operation id finds nothing.
+     */
+    public function generationOperation(Request $request, string $trip, string $operation): JsonResponse
+    {
+        $model = $this->find($request, $trip);
+        $key = IdempotencyKey::query()
+            ->where('scope', 'generate-itinerary')
+            ->where('key', hash('sha256', $this->actor($request)->key().'|'.$model->id.'|'.$operation))
+            ->first();
+
+        if ($key === null) {
+            return response()->json(['data' => ['operation_id' => $operation, 'status' => 'unknown', 'itinerary_id' => null]]);
+        }
+
+        $itineraryId = $key->status === 'completed' ? ($key->response['itinerary_id'] ?? null) : null;
+
+        return response()->json(['data' => [
+            'operation_id' => $operation,
+            'status' => $key->status,
+            'itinerary_id' => $itineraryId,
+            'is_current' => $itineraryId !== null && Itinerary::whereKey($itineraryId)->where('trip_id', $model->id)->where('is_current', true)->exists(),
+        ]]);
     }
 
     /** Spec s8.3 — propose changes, never apply them silently. */

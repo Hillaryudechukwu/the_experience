@@ -28,7 +28,7 @@ import type {
   Trip,
 } from './types';
 import { discoveryPayload, useSession } from '../store/session';
-import { generateWithRecovery, isDroppedResponse, isStillRunning } from '../lib/generationRequest';
+import { generateWithRecovery, isDroppedResponse, isStillRunning, type OperationStatus } from '../lib/generationRequest';
 import {
   MismatchBudget,
   PlanIdentityMismatch,
@@ -1226,25 +1226,9 @@ export function useBuildItinerary() {
       const operationId = pendingBuilds.get(intent) ?? newIdempotencyKey();
       pendingBuilds.set(intent, operationId);
 
-      let saved: Trip | null = null;
-      const readSaved = async () => {
-        saved = await wrapped(http.get<{ data: Trip }>(`/trips/${tripId}`));
-        return saved.itinerary?.id ?? null;
-      };
-
-      /* What is current now, from the server rather than a possibly stale
-         cache, so an old plan is never mistaken for the one just built. */
-      let before: string | null | undefined;
-      try {
-        before = await readSaved();
-      } catch {
-        before = undefined;
-      }
-
       try {
         const outcome = await generateWithRecovery<Itinerary>({
           operationId,
-          previousItineraryId: before,
           post: (id) =>
             wrapped(
               http.post<{ data: Itinerary }>(`/trips/${tripId}/generate-itinerary`, {
@@ -1252,12 +1236,22 @@ export function useBuildItinerary() {
                 operation_id: id,
               }),
             ),
-          currentItineraryId: readSaved,
+          /* Only the server's answer for this operation id counts as recovery. */
+          operationStatus: (id) =>
+            wrapped(
+              http.get<{ data: OperationStatus }>(
+                `/trips/${tripId}/generation-operations/${encodeURIComponent(id)}`,
+              ),
+            ),
         });
 
         pendingBuilds.delete(intent);
 
-        return outcome.kind === 'built' ? outcome.result : (saved as Trip | null)?.itinerary ?? null;
+        if (outcome.kind === 'built') return outcome.result;
+
+        /* The server confirmed this operation made that itinerary: show it. */
+        const trip = await wrapped(http.get<{ data: Trip }>(`/trips/${tripId}`));
+        return trip.itinerary?.id === outcome.itineraryId ? trip.itinerary : null;
       } catch (error) {
         /* An answer (not a lost response) ends the intent; the next tap is a new build. */
         if (!isDroppedResponse(error) && !isStillRunning(error)) pendingBuilds.delete(intent);
