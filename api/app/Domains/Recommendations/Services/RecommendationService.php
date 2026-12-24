@@ -8,6 +8,7 @@ use App\Domains\Analytics\Actions\RecordBehaviouralEvent;
 use App\Domains\Discovery\Services\CandidateBuilder;
 use App\Domains\Discovery\Services\ContextEngine;
 use App\Domains\Discovery\Services\LiveIntentStore;
+use App\Domains\Discovery\Services\TravelConstraint;
 use App\Domains\ExternalSources\Services\OfferService;
 use App\Domains\Recommendations\DTO\ScoredExperience;
 use App\Domains\Recommendations\DTO\ScoringContext;
@@ -40,7 +41,7 @@ class RecommendationService
     ) {}
 
     /**
-     * @return array{set: RecommendationSet, context: ScoringContext, results: list<ScoredExperience>, relaxed: list<string>, intent: array{mood: ?string, window_minutes: ?int}}
+     * @return array{set: RecommendationSet, context: ScoringContext, results: list<ScoredExperience>, relaxed: list<string>, travel_constraint: ?array<string, mixed>, intent: array{mood: ?string, window_minutes: ?int}}
      */
     public function recommend(Actor $actor, array $input, int $limit = 5): array
     {
@@ -70,6 +71,15 @@ class RecommendationService
             if ($candidates !== []) {
                 $relaxed[] = 'categories';
             }
+        }
+
+        /* A travel limit is eligibility, so it runs on the whole pool before
+           ranking and the result limit: venues further down the ranking that
+           are within reach are never lost to an earlier cut. */
+        $travelReport = null;
+        $travel = TravelConstraint::fromInput($input, $context);
+        if ($travel !== null) {
+            [$candidates, $travelReport] = $travel->apply($candidates);
         }
 
         /* Ask suppliers about today's inventory for a shortlist only — a live
@@ -185,6 +195,7 @@ class RecommendationService
             'context' => $context,
             'results' => $selected,
             'relaxed' => $relaxed,
+            'travel_constraint' => $travelReport,
             /* What was actually applied, live intent included, so a client
                that forgot the traveller's mood can still show and clear it. */
             'intent' => [

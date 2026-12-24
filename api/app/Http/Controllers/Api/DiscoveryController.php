@@ -109,27 +109,20 @@ class DiscoveryController extends ApiController
                 ? null
                 : $this->primary->fromCard($payload['data'][0]);
         }
-        /* "within 20 minutes" is a travel limit. It is applied only from a real
-           origin; the city centre is not where the traveller is standing. */
-        $limit = $parsed['filters']['max_travel_minutes'] ?? null;
-        if ($limit !== null) {
-            $precision = $payload['context']['location_precision'] ?? 'none';
-            if (in_array($precision, ['precise', 'approximate'], true)) {
-                $payload['data'] = array_values(array_filter(
-                    $payload['data'],
-                    fn (array $card) => isset($card['travel']['minutes']) && (int) $card['travel']['minutes'] <= (int) $limit,
-                ));
-                $payload['travel_constraint'] = ['applied' => true, 'max_minutes' => (int) $limit, 'estimate' => true];
-                if ($payload['data'] !== [] && ($payload['data'][0]['id'] ?? null) !== ($payload['primary']['experience_id'] ?? null)) {
-                    $payload['primary'] = $this->primary->fromCard($payload['data'][0]);
-                }
-                if ($payload['data'] === []) {
-                    $payload['primary'] = null;
-                    $payload['notice'] = sprintf('Nothing matched within %d minutes of where you are. Allow more travel time to see more.', (int) $limit);
-                }
-            } else {
-                $payload['travel_constraint'] = ['applied' => false, 'max_minutes' => (int) $limit, 'reason' => 'origin_unknown'];
-                $payload['notice'] = sprintf('We do not know where you are starting from, so these are not limited to %d minutes away. Share your location to apply it.', (int) $limit);
+        /* "within 20 minutes" was applied, or not, before the results were
+           ranked and limited (TravelConstraint). Here it is only explained. */
+        $travel = $payload['travel_constraint'] ?? null;
+        if (is_array($travel)) {
+            $minutes = (int) $travel['max_minutes'];
+            if ($travel['applied'] && $payload['data'] === []) {
+                $payload['primary'] = null;
+                $payload['notice'] = sprintf('Nothing matched within %d minutes of where you are. Allow more travel time to see more.', $minutes);
+            } elseif (! $travel['applied']) {
+                $payload['notice'] = match ($travel['reason']) {
+                    'mode_unsupported' => sprintf('We can only estimate walking and public transport times, so these are not limited to a %d-minute drive.', $minutes),
+                    'routing_unavailable' => sprintf('Travel times are not available right now, so these are not limited to %d minutes away.', $minutes),
+                    default => sprintf('We do not know where you are starting from, so these are not limited to %d minutes away. Share your location to apply it.', $minutes),
+                };
             }
         }
 
@@ -455,6 +448,7 @@ class DiscoveryController extends ApiController
                 ? null
                 : $this->primary->compose($result['results'][0]),
             'recommendation_set_id' => $result['set']->id,
+            'travel_constraint' => $result['travel_constraint'] ?? null,
             'context' => $this->contextPayload($result['context']),
             'candidates_considered' => $result['set']->candidates_considered,
             'active_intent' => $result['intent'],

@@ -385,8 +385,8 @@ class IntentParser
     {
         $number = '(\d{1,3}|'.implode('|', array_keys(self::NUMBER_WORDS)).')';
         $patterns = [
-            '/\bwithin\s+(?:a\s+)?'.$number.'\s*(?:minutes?|mins?)(?:\s+(walk|walking|on foot|drive|by car|by taxi|by transit|by train|by metro))?(?:\s+(?:of|from)\s+(?:me|here|my hotel))?/u',
-            '/\b(?:a\s+)?'.$number.'[\s-]*(?:minutes?|mins?)[\s-]+(walk|walking|drive|ride|away)\b(?:\s+(?:of|from)\s+(?:me|here|my hotel))?/u',
+            '/\bwithin\s+(?:a\s+)?'.$number.'\s*(?:minutes?|mins?)(?:\s+(walking|walk|on foot|driving|drive|by car|by taxi|by transit|by train|by metro))?(?:\s+(?:of|from)\s+(?:me|here|my hotel))?/u',
+            '/\b(?:a\s+)?'.$number.'[\s-]*(?:minutes?|mins?)[\s-]+(walking|walk|driving|drive|ride|away)\b(?:\s+(?:of|from)\s+(?:me|here|my hotel))?/u',
         ];
 
         foreach ($patterns as $pattern) {
@@ -398,7 +398,7 @@ class IntentParser
                 $word = $m[2] ?? '';
                 $mode = match (true) {
                     in_array($word, ['walk', 'walking', 'on foot'], true) => 'walk',
-                    in_array($word, ['drive', 'by car', 'by taxi', 'ride'], true) => 'drive',
+                    in_array($word, ['drive', 'driving', 'by car', 'by taxi', 'ride'], true) => 'drive',
                     in_array($word, ['by transit', 'by train', 'by metro'], true) => 'transit',
                     default => null,
                 };

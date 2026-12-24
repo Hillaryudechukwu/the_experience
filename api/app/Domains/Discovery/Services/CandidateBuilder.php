@@ -167,7 +167,13 @@ class CandidateBuilder
 
         if ($point !== null && $context->location !== null) {
             $distance = (int) round($context->location->distanceTo($point));
-            $travel = $this->routing->estimate($context->location, $point, $context->walkingTolerance);
+            /* A routing failure is an unknown travel time, never a crash and
+               never a zero-minute walk. */
+            try {
+                $travel = $this->routing->estimate($context->location, $point, $context->walkingTolerance);
+            } catch (\Throwable) {
+                $travel = null;
+            }
         }
 
         return new ExperienceCandidate(
