@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { InputAccessoryView, Keyboard, Platform, Pressable, TextInput, View } from 'react-native';
+import { Platform, Pressable, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { useCreateJourney, useUpdateProfile } from '../../src/api/hooks';
@@ -301,7 +301,13 @@ function ChildAges({ ages, onChange }: { ages: (number | null)[]; onChange: (age
                 keyboardType="number-pad"
                 inputMode="numeric"
                 maxLength={2}
-                inputAccessoryViewID={Platform.OS === 'ios' ? `${CHILD_AGE_ACCESSORY}-${index}` : undefined}
+                /* The iOS number pad has no return key. With a return key type and no
+                   accessory view of our own, React Native adds a Done bar to each box and
+                   Done closes the pad. A shared InputAccessoryView was used before, but
+                   React Native 0.86 only attaches one when both views mount in a
+                   particular order and a box has not been reused, so a child removed and
+                   added back lost its Done bar. */
+                returnKeyType={Platform.OS === 'ios' ? 'done' : undefined}
                 value={text}
                 onChangeText={(value) => {
                   setTyped((current) => ({ ...current, [index]: value }));
@@ -325,42 +331,9 @@ function ChildAges({ ages, onChange }: { ages: (number | null)[]; onChange: (age
           );
         })}
       </Row>
-      {/* The iOS number pad has no return key, so give it a way to close. iOS attaches
-          one of these to one box, so moving between boxes needs one each. */}
-      {Platform.OS === 'ios'
-        ? ages.map((_, index) => (
-            <InputAccessoryView key={index} nativeID={`${CHILD_AGE_ACCESSORY}-${index}`}>
-              <View
-                style={{
-                  flexDirection: 'row',
-                  justifyContent: 'flex-end',
-                  paddingHorizontal: space.md,
-                  paddingVertical: space.xs,
-                  backgroundColor: colors.background.elevated,
-                  borderTopWidth: 1,
-                  borderTopColor: colors.border.subtle,
-                }}
-              >
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Done"
-                  onPress={() => Keyboard.dismiss()}
-                  hitSlop={8}
-                  style={{ paddingVertical: space.xs, paddingHorizontal: space.sm }}
-                >
-                  <T variant="label" color={colors.action.primary}>
-                    Done
-                  </T>
-                </Pressable>
-              </View>
-            </InputAccessoryView>
-          ))
-        : null}
     </View>
   );
 }
-
-const CHILD_AGE_ACCESSORY = 'child-age-done';
 
 function Counter({
   label,
