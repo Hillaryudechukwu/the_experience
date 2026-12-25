@@ -145,20 +145,26 @@ Queries measured on PostgreSQL: a build runs 2 more than before (97 against 95 f
 - `POST /journeys` has no protection against a lost answer.
 - Accounts that signed in before this version are filed under a one-way fingerprint of their token until they next sign in. If that session expires with a build pending, signing in again does not find the record. The trip still shows its plan.
 
-## Confirming a finished build (PR99-12, PR99-13)
+## Confirming a finished build (PR99-12, PR99-13, PR99-14)
 
 A build's answer names the plan it made. It does not say which plan the trip holds when the answer arrives. So every finished build, answered or recovered, goes through one step, `reconcilePublishedItinerary` in `src/lib/generationRecovery.ts`:
 
 1. Write the operation's itinerary id to the record (`completed_pending_reconciliation`), so a restart resumes here without resending.
 2. Read the trip.
 3. Settle nothing if the read fails, names another trip, has no plan, or has a plan marked `is_current: false`. Keep the record as `recovery_pending: not_retrieved`.
-4. Otherwise put the trip in the cache and settle the record (and only older ones). The outcome is `completed` or `recovered` if it is the operation's plan, and `superseded` if it is not.
+4. Otherwise offer the trip to the cache, which answers with the plan the app now holds: the one just read, or a newer one it kept.
+5. If no plan is known to be current, or the write failed, keep the record as in step 3. If the account changed, write nothing and answer `account_changed`.
+6. Otherwise settle the record (and only older ones). The outcome is about the plan the app holds: `completed` or `recovered` if it is the operation's plan, and `superseded` if it is not.
+
+**Invariant (PR99-14):** an outcome never names a plan the cache refused. The trip read says what the server held; the cache decides what the app keeps; the outcome and the settling follow the cache.
 
 The cache write (`src/lib/itineraryFreshness.ts`) only moves forward:
 
 - it cancels any trip read in flight;
 - it replaces a cache older than this read;
 - it replaces a cache written by a read that finished meanwhile only with a plainly newer plan: a higher `version`, or for the same plan a higher or equal `edit_revision`.
+
+A refused read writes nothing, so the cache does not look more recently updated than it is.
 
 Version alone cannot order reads, because accepting an older rebuild proposal makes a lower version current (API-CURRENT-06).
 
@@ -178,4 +184,26 @@ sequenceDiagram
     A->>S: GET trip
     S-->>A: trip with plan v2
     A->>A: superseded: show v2, never v1
+```
+
+The confirming read can itself be overtaken (PR99-14):
+
+```mermaid
+sequenceDiagram
+    participant A as App (device 1)
+    participant K as Trip cache
+    participant S as API
+    participant B as Device 2
+    A->>S: POST generate-itinerary (op 1)
+    S-->>A: 201 plan v1
+    A->>S: GET trip (confirming)
+    S-->>A: trip with plan v1 (slow)
+    B->>S: POST generate-itinerary (op 2)
+    S->>S: publish plan v2 (current)
+    K->>S: GET trip (refetch on reconnect)
+    S-->>K: trip with plan v2
+    Note over A: confirming read arrives
+    A->>K: offer v1
+    K-->>A: kept v2
+    A->>A: settle op 1, superseded by v2
 ```

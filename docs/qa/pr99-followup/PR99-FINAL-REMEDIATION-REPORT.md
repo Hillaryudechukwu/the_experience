@@ -110,3 +110,7 @@ The three high advisories are GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff and GHSA-
 A late successful answer could put an older plan on screen (PR99-12, P1). A read-back marked not current was accepted (PR99-13, P2). Both are fixed in `a8aa238`. The repeated runs also found a MariaDB publish deadlock, now retried (`8542c0a`), and a date-dependent browser test (A09, `3ba33b6`). Tested code: `3ba33b6`.
 
 Full details: `PR99-12-13-REMEDIATION.md` and `PR99-12-13-REGRESSION.csv`. One row above is now out of date: a normal build is 1 POST plus 1 trip read, and was 1 POST plus 1 trip refetch before. The total is unchanged.
+
+## Follow-up: PR99-14 (25 Dec 2026)
+
+When a newer plan reached the cache while a build was being confirmed, the build was still reported as completed (P2). Fixed in `0b6cd91`, tested at `e364bc8`. Full details: `PR99-14-REMEDIATION.md`.
