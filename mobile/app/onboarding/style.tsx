@@ -301,7 +301,7 @@ function ChildAges({ ages, onChange }: { ages: (number | null)[]; onChange: (age
                 keyboardType="number-pad"
                 inputMode="numeric"
                 maxLength={2}
-                inputAccessoryViewID={Platform.OS === 'ios' ? CHILD_AGE_ACCESSORY : undefined}
+                inputAccessoryViewID={Platform.OS === 'ios' ? `${CHILD_AGE_ACCESSORY}-${index}` : undefined}
                 value={text}
                 onChangeText={(value) => {
                   setTyped((current) => ({ ...current, [index]: value }));
@@ -325,34 +325,37 @@ function ChildAges({ ages, onChange }: { ages: (number | null)[]; onChange: (age
           );
         })}
       </Row>
-      {Platform.OS === 'ios' ? (
-        /* The iOS number pad has no return key, so give it a way to close. */
-        <InputAccessoryView nativeID={CHILD_AGE_ACCESSORY}>
-          <View
-            style={{
-              flexDirection: 'row',
-              justifyContent: 'flex-end',
-              paddingHorizontal: space.md,
-              paddingVertical: space.xs,
-              backgroundColor: colors.background.elevated,
-              borderTopWidth: 1,
-              borderTopColor: colors.border.subtle,
-            }}
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Done"
-              onPress={() => Keyboard.dismiss()}
-              hitSlop={8}
-              style={{ paddingVertical: space.xs, paddingHorizontal: space.sm }}
-            >
-              <T variant="label" color={colors.action.primary}>
-                Done
-              </T>
-            </Pressable>
-          </View>
-        </InputAccessoryView>
-      ) : null}
+      {/* The iOS number pad has no return key, so give it a way to close. iOS attaches
+          one of these to one box, so moving between boxes needs one each. */}
+      {Platform.OS === 'ios'
+        ? ages.map((_, index) => (
+            <InputAccessoryView key={index} nativeID={`${CHILD_AGE_ACCESSORY}-${index}`}>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  justifyContent: 'flex-end',
+                  paddingHorizontal: space.md,
+                  paddingVertical: space.xs,
+                  backgroundColor: colors.background.elevated,
+                  borderTopWidth: 1,
+                  borderTopColor: colors.border.subtle,
+                }}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Done"
+                  onPress={() => Keyboard.dismiss()}
+                  hitSlop={8}
+                  style={{ paddingVertical: space.xs, paddingHorizontal: space.sm }}
+                >
+                  <T variant="label" color={colors.action.primary}>
+                    Done
+                  </T>
+                </Pressable>
+              </View>
+            </InputAccessoryView>
+          ))
+        : null}
     </View>
   );
 }
