@@ -5,7 +5,9 @@ import { DATE_NIGHT_DAY } from './routes';
  * Date night against the seeded city: an evening comes back, and a swap
  * re-plans it rather than dropping a new place into the old one's times.
  */
-test('a planned evening shows its stops, and a swap re-times them', async ({ seeded: page }) => {
+/* @server-clock: its day must agree with the real API's clock, which a
+   shifted browser run (support/date-shift.cjs) does not move. */
+test('a planned evening shows its stops, and a swap re-times them', { tag: '@server-clock' }, async ({ seeded: page }) => {
   await settle(page, `/date-night?date=${DATE_NIGHT_DAY}&starts_at=19:00`);
 
   await expect(page.getByText('Date night', { exact: true })).toBeVisible();
