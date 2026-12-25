@@ -702,6 +702,10 @@ function tripPayload(items: ReturnType<typeof plannedItem>[]) {
 }
 
 test('A09 lost add response shows the recovered stop on Plan', async ({ page }) => {
+  /* The plan below is dated 25 December 2026 and offers a 07:00 slot, which
+     the app rightly stops offering once that morning has passed. The clock is
+     set to before it, so the test does not depend on the day it runs. */
+  await page.clock.install({ time: new Date('2026-12-25T05:00:00Z') });
   await boot(page, {
     destinationSlug: 'london',
     destinationId: 'london-id',

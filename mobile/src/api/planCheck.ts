@@ -21,6 +21,8 @@ export type PlanReviewIssue = {
   date: string;
   reason: string;
   severity: string;
+  /** Absent from servers that predate it; see `issueCategory`. */
+  category?: string;
   message: string;
   evidence: Record<string, unknown> | null;
   acknowledge_required: boolean;
@@ -43,6 +45,10 @@ export type PlanReview = {
   timing_issue_count?: number;
   repeat_issue_count?: number;
   affected_visit_count?: number;
+  hard_conflict_count?: number;
+  warning_count?: number;
+  conflicted_visit_count?: number;
+  category_counts?: Partial<Record<IssueCategory, number>>;
   retryable?: boolean;
   error_id?: string;
 };
@@ -246,7 +252,75 @@ export function issuesForItem(review: PlanReview | undefined, itemId: string): s
       if (issue.entry_id === itemId) return true;
       const visits = Array.isArray(issue.evidence?.visits) ? (issue.evidence?.visits as { entry_id?: string }[]) : [];
 
-      return visits.some((visit) => visit.entry_id === itemId);
+      if (visits.some((visit) => visit.entry_id === itemId)) return true;
+
+      /* One leg between two stops is reported once; both ends still show it. */
+      const leg = Array.isArray(issue.evidence?.leg_entry_ids) ? (issue.evidence?.leg_entry_ids as unknown[]) : [];
+
+      return leg.includes(itemId);
     })
     .map((issue) => issue.message);
+}
+
+export type IssueCategory =
+  | 'hard_conflict'
+  | 'travel_unverified'
+  | 'hours_unverified'
+  | 'flexible_block'
+  | 'choice_required'
+  | 'needs_review';
+
+const CATEGORY_BY_CODE: Record<string, IssueCategory> = {
+  closed: 'hard_conflict',
+  outside_hours: 'hard_conflict',
+  after_last_admission: 'hard_conflict',
+  visit_overruns_close: 'hard_conflict',
+  split_interval: 'hard_conflict',
+  unreachable_previous: 'hard_conflict',
+  unreachable_next: 'hard_conflict',
+  overlaps_stop: 'hard_conflict',
+  travel_unconfirmed: 'travel_unverified',
+  travel_unavailable: 'travel_unverified',
+  hours_unconfirmed: 'hours_unverified',
+  hours_stale: 'hours_unverified',
+  repeat_visit: 'choice_required',
+};
+
+const KNOWN_CATEGORIES = new Set<IssueCategory>([
+  'hard_conflict',
+  'travel_unverified',
+  'hours_unverified',
+  'flexible_block',
+  'choice_required',
+  'needs_review',
+]);
+
+/**
+ * The one mapping the banner and rows share, mirroring the server's.
+ * The server's own category wins; an older server is mapped by code. An
+ * unknown code with error severity stays a conflict, otherwise it is shown
+ * as needing a look. Nothing is dropped and nothing becomes all clear.
+ */
+export function issueCategory(issue: Pick<PlanReviewIssue, 'reason' | 'severity' | 'category'>): IssueCategory {
+  if (issue.category && KNOWN_CATEGORIES.has(issue.category as IssueCategory)) return issue.category as IssueCategory;
+  const mapped = CATEGORY_BY_CODE[issue.reason];
+  if (mapped) return mapped;
+
+  return issue.severity === 'error' ? 'hard_conflict' : 'needs_review';
+}
+
+export const CATEGORY_LABEL: Record<IssueCategory, string> = {
+  hard_conflict: 'Timing conflict',
+  travel_unverified: 'Travel time unverified',
+  hours_unverified: 'Hours unverified',
+  flexible_block: 'Flexible time',
+  choice_required: 'Your choice needed',
+  needs_review: 'Needs a look',
+};
+
+/** Confirmed conflicts only. Older servers counted every non-repeat issue. */
+export function hardConflictCount(review: PlanReview): number {
+  if (typeof review.hard_conflict_count === 'number') return review.hard_conflict_count;
+
+  return review.issues.filter((issue) => issueCategory(issue) === 'hard_conflict').length;
 }

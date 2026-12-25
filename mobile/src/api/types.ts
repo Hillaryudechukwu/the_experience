@@ -74,6 +74,10 @@ export type ExperienceDetail = {
       open_now: boolean | null;
       always_open?: boolean;
       closes_at: string | null;
+      /** The venue's IANA zone. Absent from servers that predate it. */
+      timezone?: string | null;
+      /** Travel plus the expected visit fit before closing. Null when unknown. */
+      fits_before_close?: boolean | null;
       freshness: Freshness;
     };
     rating: { value: number; count: number; freshness: Freshness } | null;
@@ -174,6 +178,22 @@ export type DiscoveryResponse = {
   active_intent?: { mood: string | null; window_minutes: number | null };
   notice: string | null;
   interpreted?: { understood_as: string[]; filters: Record<string, unknown>; query?: string };
+  /** What became of a travel-time limit in the search. Null: none asked for. Absent: an older server. */
+  travel_constraint?: TravelConstraintReport | null;
+};
+
+export type TravelConstraintReport = {
+  max_minutes: number;
+  mode: 'walk' | 'transit' | 'drive' | null;
+  origin: 'precise' | 'approximate' | 'city' | 'none';
+  considered: number;
+  /** Whether the results really are within the limit. */
+  applied: boolean;
+  reason?: 'origin_unknown' | 'mode_unsupported' | 'routing_unavailable';
+  estimate?: boolean;
+  eligible?: number;
+  excluded_over_limit?: number;
+  excluded_unknown_travel?: number;
 };
 
 export type DateNightRole = 'opener' | 'dinner' | 'nightcap';
@@ -394,6 +414,8 @@ export type DestinationDetail = Destination & {
 
 export type Journey = {
   id: string;
+  /** Changes whenever an answer a plan is built from does. Absent on older servers. */
+  revision?: string;
   title: string | null;
   reason: string;
   reason_label: string;

@@ -210,3 +210,209 @@ jobs:
       - name: Print API log on failure
         if: failure()
         run: cat api/storage/logs/browser-ci.log
+
+  # The browser suite as if today were later: a fixture that only works on the
+  # day it was written fails here before it fails on that day. The test
+  # process and the browser move together (tests/browser/support/date-shift.cjs);
+  # date-shift.spec.ts fails the run if they did not. The API is not moved, so
+  # tests tagged @server-clock are left out. 7 days moves every weekday, 180
+  # crosses summer time, 400 passes a year end and fixed expiry dates.
+  browser-date-shift:
+    needs: [api, mobile]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        days: [7, 180, 400]
+    name: browser-date-shift (+${{ matrix.days }} days)
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: experience_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d experience_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      APP_ENV: testing
+      APP_URL: http://127.0.0.1:8099
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: experience_test
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      CACHE_STORE: array
+      QUEUE_CONNECTION: sync
+      SESSION_DRIVER: array
+      BILLING_ENFORCED: "false"
+      EXPERIENCE_WEATHER_DRIVER: seeded
+      EXPERIENCE_ASSISTANT_DRIVER: rules
+      EXPERIENCE_ROUTING_DRIVER: estimator
+      API_RATE_LIMIT_PER_IP: "3000"
+      EXPO_PUBLIC_API_URL: http://127.0.0.1:8099/api
+      EXPO_PUBLIC_PRIVACY_URL: https://experience.synteric.co.uk/privacy
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_pgsql, mbstring, xml, curl, zip, bcmath, intl
+          coverage: none
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install API dependencies
+        working-directory: api
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm ci
+      - name: Prepare and seed browser API
+        working-directory: api
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          php artisan migrate:fresh --seed --force
+      - name: Start browser API
+        working-directory: api
+        run: |
+          php artisan serve --host=127.0.0.1 --port=8099 > storage/logs/browser-ci.log 2>&1 &
+          for attempt in {1..30}; do
+            if curl --fail --silent "http://127.0.0.1:8099/api/destinations?q=london" > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat storage/logs/browser-ci.log
+          exit 1
+      - name: Install Chromium
+        working-directory: mobile
+        run: npx playwright install --with-deps chromium
+      - name: Run browser suite ${{ matrix.days }} days ahead
+        working-directory: mobile
+        env:
+          DATE_SHIFT_DAYS: ${{ matrix.days }}
+          NODE_OPTIONS: --require ./tests/browser/support/date-shift.cjs
+        run: npx playwright test --grep-invert @server-clock
+      - name: Print API log on failure
+        if: failure()
+        run: cat api/storage/logs/browser-ci.log
+
+  # Plan recovery, end to end: the exported app, this API and a real database,
+  # with answers lost on the way back. Nothing is mocked, and "one plan" is read
+  # from the database (mobile/tests/e2e). Both engines, because the guarantee
+  # rests on row locks and unique keys, which each implements its own way.
+  recovery-e2e:
+    needs: [mobile]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: postgresql
+            image: postgres:16
+            connection: pgsql
+            extension: pdo_pgsql
+            port: 5432
+            health: pg_isready -U experience -d experience_test
+          - engine: mariadb
+            image: mariadb:11.4
+            connection: mysql
+            extension: pdo_mysql
+            port: 3306
+            health: healthcheck.sh --connect --innodb_initialized
+    name: recovery-e2e (${{ matrix.engine }})
+    services:
+      database:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_USER: experience
+          POSTGRES_PASSWORD: experience
+          POSTGRES_DB: experience_test
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: experience_test
+          MARIADB_USER: experience
+          MARIADB_PASSWORD: experience
+        ports:
+          - ${{ matrix.port }}:${{ matrix.port }}
+        options: >-
+          --health-cmd "${{ matrix.health }}"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: testing
+      APP_URL: http://127.0.0.1:8099
+      DB_CONNECTION: ${{ matrix.connection }}
+      DB_HOST: 127.0.0.1
+      DB_PORT: ${{ matrix.port }}
+      DB_DATABASE: experience_test
+      DB_USERNAME: experience
+      DB_PASSWORD: experience
+      CACHE_STORE: array
+      QUEUE_CONNECTION: sync
+      SESSION_DRIVER: array
+      BILLING_ENFORCED: "false"
+      EXPERIENCE_WEATHER_DRIVER: seeded
+      EXPERIENCE_ASSISTANT_DRIVER: rules
+      EXPERIENCE_ROUTING_DRIVER: estimator
+      API_RATE_LIMIT_PER_IP: "3000"
+      # A build held open must not block the status checks about it.
+      PHP_CLI_SERVER_WORKERS: "8"
+      EXPO_PUBLIC_API_URL: http://127.0.0.1:8099/api
+      EXPO_PUBLIC_PRIVACY_URL: https://experience.synteric.co.uk/privacy
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: ${{ matrix.extension }}, mbstring, xml, curl, zip, bcmath, intl
+          coverage: none
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install API dependencies
+        working-directory: api
+        run: composer install --no-interaction --prefer-dist --no-progress
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm ci
+      - name: Prepare and seed API
+        working-directory: api
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          php artisan migrate:fresh --seed --force
+      - name: Start API
+        working-directory: api
+        run: |
+          # --no-reload keeps this job's environment and allows several workers.
+          php artisan serve --no-reload --host=127.0.0.1 --port=8099 > storage/logs/recovery-ci.log 2>&1 &
+          for attempt in {1..30}; do
+            if curl --fail --silent "http://127.0.0.1:8099/api/destinations?q=london" > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat storage/logs/recovery-ci.log
+          exit 1
+      - name: Install Chromium
+        working-directory: mobile
+        run: npx playwright install --with-deps chromium
+      - name: Run recovery end-to-end suite
+        working-directory: mobile
+        run: npm run test:e2e
+      - name: Print API log on failure
+        if: failure()
+        run: cat api/storage/logs/recovery-ci.log api/storage/logs/laravel.log || true

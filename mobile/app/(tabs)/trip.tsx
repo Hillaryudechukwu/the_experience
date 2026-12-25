@@ -5,8 +5,6 @@ import { useRouter } from 'expo-router';
 import {
   newIdempotencyKey,
   useAcceptReplan,
-  useBuildItinerary,
-  useCreateTrip,
   useJourney,
   useAcknowledgeRepeats,
   currentPlanScope,
@@ -27,6 +25,8 @@ import {
   issuesForItem,
   matchesPlanIdentity,
   planCheckView,
+  CATEGORY_LABEL,
+  issueCategory,
   planIdentity,
   reviewStatus,
   type PlanCheckResult,
@@ -34,6 +34,7 @@ import {
 import type { ItineraryItem } from '../../src/api/types';
 import { stayDates, weekdayOf } from '../../src/components/AddToPlanSheet';
 import { acknowledgementsFromError } from '../../src/lib/scheduleAcknowledgements';
+import { GenerationNotice } from '../../src/components/GenerationNotice';
 import { Icon } from '../../src/components/Icon';
 import { Sheet } from '../../src/components/Sheet';
 import { StatusPill } from '../../src/components/StatusPill';
@@ -65,6 +66,10 @@ import { shareItinerary } from '../../src/lib/share';
 import { useSession } from '../../src/store/session';
 import { radius, space, useTheme } from '../../src/theme';
 import { showAlert } from '../../src/lib/alert';
+import { SLOW_BUILD_AFTER_MS, SLOW_BUILD_MESSAGE } from '../../src/lib/generationRequest';
+import { buildFailureMessage, useBuildPlan } from '../../src/lib/useBuildPlan';
+import { useAnnounce } from '../../src/lib/useAnnounce';
+import { useSlowFlag } from '../../src/lib/useSlowFlag';
 
 /**
  * Trip timeline (Figma: 24–28).
@@ -79,16 +84,15 @@ export default function TripScreen() {
   const session = useSession();
 
   const { data: journey } = useJourney(session.journeyId);
-  const { data: trip, isLoading } = useTrip(session.tripId);
+  const { data: trip, isLoading, refetch: refetchTrip } = useTrip(session.tripId);
   const tz = journey?.destination.timezone;
 
-  const generate = useBuildItinerary();
+  const plan = useBuildPlan(session.journeyId, session.tripId);
+  const { building } = plan;
   const replan = useReplan(session.tripId);
   const accept = useAcceptReplan(session.tripId);
-  const createTrip = useCreateTrip();
-  /* Creating the trip is part of the build, so a second tap during either
-     request would create a second trip. */
-  const building = createTrip.isPending || generate.isPending;
+  const slowBuild = useSlowFlag(plan.sending, SLOW_BUILD_AFTER_MS);
+  useAnnounce(slowBuild ? SLOW_BUILD_MESSAGE : plan.sending ? 'Building your plan…' : null);
 
   const review = usePlanReview(session.tripId);
   const planCheck = usePlanCheck(
@@ -169,19 +173,13 @@ export default function TripScreen() {
     );
   }
 
+  /* What became of an unsettled build is on screen already (GenerationNotice).
+     Only a refusal needs saying here. */
   const build = async () => {
     try {
-      let tripId = session.tripId;
-
-      if (!tripId) {
-        const created = await createTrip.mutateAsync(session.journeyId!);
-        await session.setTrip(created.id);
-        tripId = created.id;
-      }
-
-      await generate.mutateAsync({ tripId });
+      await plan.build();
     } catch (cause) {
-      showAlert('Could not build the plan', cause instanceof Error ? cause.message : 'Try again.');
+      showAlert('Could not build the plan', buildFailureMessage(cause));
     }
   };
 
@@ -484,8 +482,30 @@ export default function TripScreen() {
       <Gutter>
         <SectionHeader
           title="Your plan"
-          action={itinerary ? 'Rebuild' : undefined}
-          onAction={itinerary ? build : undefined}
+          action={itinerary ? (building ? 'Rebuilding…' : 'Rebuild') : undefined}
+          onAction={itinerary && !building ? build : undefined}
+        />
+        {/* Only what is true: a build is running, and after a while, that it is slow. */}
+        <View accessibilityLiveRegion="polite">
+          {plan.sending && itinerary ? (
+            <View accessibilityRole="progressbar" accessibilityLabel="Building your plan" accessibilityState={{ busy: true }}>
+              <T variant="small" color={colors.text.secondary}>
+                Building your plan…
+              </T>
+            </View>
+          ) : null}
+          {slowBuild ? (
+            <T variant="small" color={colors.text.secondary} style={{ marginTop: space.xs }}>
+              {SLOW_BUILD_MESSAGE}
+            </T>
+          ) : null}
+        </View>
+        <GenerationNotice
+          recovery={plan.recovery}
+          sending={plan.sending}
+          onBuild={() => void build()}
+          onViewLatest={() => void refetchTrip()}
+          onSignIn={() => router.push('/account/login')}
         />
       </Gutter>
 
@@ -785,7 +805,7 @@ export default function TripScreen() {
                   <View style={{ padding: space.md, gap: space.xs }}>
                     <T variant="bodyStrong">{issue.title}</T>
                     <T variant="caption" color={colors.text.tertiary}>
-                      {weekdayOf(issue.date)}
+                      {weekdayOf(issue.date)} · {CATEGORY_LABEL[issueCategory(issue)]}
                     </T>
                     <T variant="small" color={colors.text.secondary}>
                       {issue.message}

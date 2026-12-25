@@ -3,8 +3,12 @@ import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
+import { fingerprint } from '../lib/generationOperations';
+
 const GUEST_TOKEN_KEY = 'experience.guest_token';
 const AUTH_TOKEN_KEY = 'experience.auth_token';
+/** Which account the stored token belongs to: an opaque id, never the token. */
+const ACCOUNT_KEY = 'experience.account';
 
 /**
  * Lives in AsyncStorage, which an uninstall wipes. The iOS keychain does not:
@@ -259,9 +263,45 @@ async function hydrate() {
   }
 }
 
-export async function setAuthToken(token: string | null) {
+/** Moves the moment this device starts, or stops, acting as an account. */
+let epoch = 0;
+
+export function identityEpoch(): number {
+  return epoch;
+}
+
+export async function setAuthToken(token: string | null, accountId?: number | string) {
   authToken = token;
+  epoch += 1;
   await writePersistedAuthToken(token);
+  if (token && accountId !== undefined) {
+    await AsyncStorage.setItem(ACCOUNT_KEY, JSON.stringify({ id: String(accountId), token: fingerprint(token) }));
+  } else {
+    await AsyncStorage.removeItem(ACCOUNT_KEY);
+  }
+}
+
+/**
+ * Who this device is acting as, as an opaque name to file local records under.
+ *
+ * The account id rather than its token, so signing back in after the session
+ * expired finds the same records. The stored id counts only alongside the
+ * token it was saved with. A sign-in from before it was saved is filed by a
+ * one-way fingerprint of its token instead, which nobody else can share.
+ */
+export async function actorScope(): Promise<string> {
+  await hydrate();
+  if (!authToken) return guestToken ? `guest:${fingerprint(guestToken)}` : 'guest:new';
+
+  const mark = fingerprint(authToken);
+  try {
+    const saved = JSON.parse((await AsyncStorage.getItem(ACCOUNT_KEY)) ?? 'null') as { id?: unknown; token?: unknown } | null;
+    if (saved?.token === mark && typeof saved.id === 'string') return `user:${saved.id}`;
+  } catch {
+    /* unreadable: fall through */
+  }
+
+  return `token:${mark}`;
 }
 
 export async function getAuthToken() {
@@ -280,8 +320,10 @@ export async function getAuthToken() {
 export async function clearIdentity() {
   authToken = null;
   guestToken = null;
+  epoch += 1;
   await Promise.all([
     writePersistedAuthToken(null),
+    AsyncStorage.removeItem(ACCOUNT_KEY),
     AsyncStorage.removeItem(GUEST_TOKEN_KEY),
   ]);
 }
@@ -291,6 +333,12 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly body: unknown,
+    /**
+     * The request carried a sign-in the server no longer accepts. It answers
+     * such a request as a new guest, so a 404 then means "not yours any more",
+     * not that the thing is gone.
+     */
+    readonly sessionExpired = false,
   ) {
     super(message);
   }
@@ -316,6 +364,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
 
 async function perform<T>(path: string, options: RequestOptions): Promise<T> {
   const sentGuest = guestToken;
+  const sentAuth = authToken;
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -325,7 +374,7 @@ async function perform<T>(path: string, options: RequestOptions): Promise<T> {
 
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
   if (guestToken) headers['X-Guest-Token'] = guestToken;
-  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  if (sentAuth) headers.Authorization = `Bearer ${sentAuth}`;
 
   let response: Response;
   try {
@@ -336,7 +385,8 @@ async function perform<T>(path: string, options: RequestOptions): Promise<T> {
     });
   } catch (cause) {
     throw new ApiError(
-      `Could not reach the API at ${API_URL}. Is the backend running?`,
+      /* The address helps a developer and nobody else. */
+      __DEV__ ? `Could not reach the API at ${API_URL}. Is the backend running?` : 'We could not connect. Check your connection and try again.',
       0,
       cause,
     );
@@ -361,20 +411,27 @@ async function perform<T>(path: string, options: RequestOptions): Promise<T> {
   }
 
   const text = await response.text();
-  const payload = text ? safeParse(text) : null;
+  const { payload, readable } = text ? safeParse(text) : { payload: null, readable: false };
 
   if (!response.ok) {
-    throw new ApiError(errorMessage(payload, response.status), response.status, payload);
+    /* Only a guest is given a guest token, so one here means the sign-in was not recognised. */
+    throw new ApiError(
+      errorMessage(payload, response.status),
+      response.status,
+      /* A page from a proxy or sign-in portal is not the API's answer; the null says so. */
+      readable ? payload : null,
+      sentAuth !== null && returned !== null,
+    );
   }
 
   return payload as T;
 }
 
-function safeParse(text: string): unknown {
+function safeParse(text: string): { payload: unknown; readable: boolean } {
   try {
-    return JSON.parse(text);
+    return { payload: JSON.parse(text), readable: true };
   } catch {
-    return { message: text.slice(0, 200) };
+    return { payload: { message: text.slice(0, 200) }, readable: false };
   }
 }
 

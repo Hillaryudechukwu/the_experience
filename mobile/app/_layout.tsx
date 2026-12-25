@@ -22,6 +22,7 @@ import { StoreEntitlementSync } from '../src/components/StoreEntitlementSync';
 import { WayoaLogo } from '../src/components/WayoaLogo';
 import { colorModes } from '../src/design/tokens';
 import { ApiError } from '../src/api/client';
+import { GenerationRecoveryWatch } from '../src/api/generation';
 import { isNativeStorePlatform } from '../src/lib/billing';
 import { wirePushNavigation } from '../src/lib/push';
 import { usePaywallOn402 } from '../src/lib/usePaywallOn402';
@@ -126,6 +127,7 @@ export default function RootLayout() {
           <SubscriptionWatch />
           {isNativeStorePlatform() && <StoreEntitlementSync />}
           <PushNavigationWatch />
+          <GenerationRecoveryWatch />
           <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
           <Stack
             screenOptions={{

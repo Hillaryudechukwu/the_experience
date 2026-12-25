@@ -160,7 +160,9 @@ class ContextEngine
             'companions' => [
                 'adults' => $context->adults,
                 'children' => $context->children,
-                'child_ages' => $context->childAges,
+                /* How many ages were given, never the ages: this row is kept
+                   per request, and the journey already holds them. */
+                'child_ages_given' => count($context->childAges),
             ],
             'active_anchor_id' => $context->nextAnchor?->id,
             'window_minutes' => $context->windowMinutes(),

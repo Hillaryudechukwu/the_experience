@@ -50,6 +50,31 @@ class Journey extends Model
         return config("experience.playbooks.{$this->reason}", config('experience.playbooks.other'));
     }
 
+    /**
+     * Identifies the answers a plan is built from: it moves when any of them
+     * does, and not when something else (the title) is edited. Opaque to
+     * clients, which only compare it.
+     */
+    public function planningRevision(): string
+    {
+        $answers = [
+            (string) $this->getKey(),
+            $this->starts_on?->toDateString(),
+            $this->ends_on?->toDateString(),
+        ];
+        foreach (['destination_id', 'reason', 'adults', 'children', 'child_ages', 'familiarity', 'budget_total_minor', 'daily_budget_minor', 'currency', 'mission_text', 'mission_goals', 'must_do', 'avoid', 'accessibility_mode', 'pace_override'] as $field) {
+            $answers[] = $this->getAttribute($field);
+        }
+        foreach ($this->anchors as $anchor) {
+            $answers[] = [
+                (string) $anchor->getKey(), $anchor->starts_at?->getTimestamp(), $anchor->ends_at?->getTimestamp(),
+                $anchor->place_id, $anchor->lat, $anchor->lng, $anchor->buffer_before_minutes, $anchor->buffer_after_minutes,
+            ];
+        }
+
+        return substr(hash('sha256', json_encode($answers, JSON_THROW_ON_ERROR)), 0, 32);
+    }
+
     public function partySize(): int
     {
         return $this->adults + $this->children;

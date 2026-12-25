@@ -266,6 +266,13 @@ class AssistantOrchestrator
     private function composeRecommendations(array $facts, array $intent): string
     {
         $results = $facts['results'] ?? [];
+        /* A travel limit that could not be applied is said, not claimed. */
+        $notLimited = $facts['travel_limit']['note'] ?? null;
+        if ($notLimited !== null) {
+            $intent['echo'] = array_values(array_diff($intent['echo'], [
+                IntentParser::travelEcho((int) $facts['travel_limit']['max_minutes'], $intent['filters']['travel_mode'] ?? null),
+            ]));
+        }
 
         if ($results === []) {
             return 'I could not find anything that genuinely fits those constraints right now. Widening the time you have or the distance you are willing to travel would open it up.';
@@ -275,7 +282,7 @@ class AssistantOrchestrator
             ? sprintf('Here %s %d worth your time right now.', count($results) === 1 ? 'is' : 'are', count($results))
             : sprintf('For %s, %s.', implode(' and ', $intent['echo']), count($results) === 1 ? 'this is the one that fits' : 'these fit');
 
-        $lines = [$opening];
+        $lines = $notLimited === null ? [$opening] : [$notLimited, $opening];
 
         foreach ($results as $index => $result) {
             $why = $result['why'][0] ?? null;

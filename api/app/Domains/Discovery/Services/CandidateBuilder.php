@@ -58,6 +58,17 @@ class CandidateBuilder
             }
         }
 
+        /* A stated age limit is a hard restriction, not a preference: a venue
+           that says ages 12 and up is never suggested for a six-year-old.
+           A venue with no stated limit is unknown, not unsuitable. */
+        if ($context->childAges !== []) {
+            $youngest = min($context->childAges);
+            $query->where(function ($q) use ($youngest) {
+                $q->whereNull('experiences.child_min_age')
+                    ->orWhere('experiences.child_min_age', '<=', $youngest);
+            });
+        }
+
         if (! empty($options['exclude_categories'])) {
             $excluded = (array) $options['exclude_categories'];
             $query->whereDoesntHave('categories', fn ($q) => $q->whereIn('key', $excluded));
@@ -156,7 +167,13 @@ class CandidateBuilder
 
         if ($point !== null && $context->location !== null) {
             $distance = (int) round($context->location->distanceTo($point));
-            $travel = $this->routing->estimate($context->location, $point, $context->walkingTolerance);
+            /* A routing failure is an unknown travel time, never a crash and
+               never a zero-minute walk. */
+            try {
+                $travel = $this->routing->estimate($context->location, $point, $context->walkingTolerance);
+            } catch (\Throwable) {
+                $travel = null;
+            }
         }
 
         return new ExperienceCandidate(

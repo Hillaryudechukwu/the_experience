@@ -8,6 +8,7 @@ use App\Domains\Bookings\Models\IdempotencyKey;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Str;
 use RuntimeException;
 
 /**
@@ -20,6 +21,13 @@ class IdempotencyGuard
 {
     /**
      * @param  Closure|null  $isRetryable  given the response, may this key be used again?
+     * @param  int|null  $staleAfterSeconds  an in-progress key not renewed for this long
+     *                                       is taken over, for work whose process can die
+     *                                       without reaching the catch below. Null (bookings)
+     *                                       never expires one: a supplier call may still land.
+     * @param  bool  $leased  hand the operation an IdempotencyLease: it renews to stay
+     *                        alive and completes inside its own transaction, and a worker
+     *                        that lost its lease can neither complete nor mark it failed.
      */
     public function run(
         string $scope,
@@ -27,6 +35,8 @@ class IdempotencyGuard
         array $request,
         Closure $operation,
         ?Closure $isRetryable = null,
+        ?int $staleAfterSeconds = null,
+        bool $leased = false,
     ): array {
         $hash = hash('sha256', json_encode($request, JSON_THROW_ON_ERROR));
 
@@ -42,7 +52,27 @@ class IdempotencyGuard
             }
 
             if ($existing->status === 'in_progress') {
-                throw new RuntimeException("Idempotency key '{$key}' is already in progress.");
+                $stale = $staleAfterSeconds !== null
+                    && $existing->locked_at !== null
+                    && CarbonImmutable::parse($existing->locked_at)->addSeconds($staleAfterSeconds)->isPast();
+
+                /* Take over only if nobody else did first (the row must still
+                   carry the lock time we read), and claim it in the same
+                   statement, so two takers can never both own it. */
+                $token = (string) Str::uuid();
+                $taken = $stale && IdempotencyKey::whereKey($existing->getKey())
+                    ->where('status', 'in_progress')
+                    ->where('locked_at', $existing->getRawOriginal('locked_at'))
+                    ->update([
+                        'locked_at' => CarbonImmutable::now(),
+                        'response' => json_encode(['lease' => $token]),
+                    ]) === 1;
+
+                if (! $taken) {
+                    throw new RuntimeException("Idempotency key '{$key}' is already in progress.");
+                }
+
+                return $this->perform($existing->fresh(), $token, $operation, $isRetryable, $leased);
             }
         }
 
@@ -61,14 +91,24 @@ class IdempotencyGuard
          * already accepted it, they return the original rather than booking it
          * twice.
          */
-        if ($existing !== null && $existing->status === 'failed') {
-            $existing->update([
-                'status' => 'in_progress',
-                'locked_at' => CarbonImmutable::now(),
-                'response' => null,
-            ]);
+        $token = (string) Str::uuid();
 
-            $record = $existing;
+        if ($existing !== null && $existing->status === 'failed') {
+            /* Retake only if it is still failed: a concurrent retry may have
+               claimed it a moment ago. */
+            $claimed = IdempotencyKey::whereKey($existing->getKey())
+                ->where('status', 'failed')
+                ->update([
+                    'status' => 'in_progress',
+                    'locked_at' => CarbonImmutable::now(),
+                    'response' => $leased ? json_encode(['lease' => $token]) : null,
+                ]) === 1;
+
+            if (! $claimed) {
+                throw new RuntimeException("Idempotency key '{$key}' is already in progress.");
+            }
+
+            $record = $existing->fresh();
         } else {
             try {
                 $record = IdempotencyKey::create([
@@ -77,6 +117,7 @@ class IdempotencyGuard
                     'request_hash' => $hash,
                     'status' => 'in_progress',
                     'locked_at' => CarbonImmutable::now(),
+                    'response' => $leased ? ['lease' => $token] : null,
                 ]);
             } catch (QueryException) {
                 // Lost the race with a concurrent identical request.
@@ -84,10 +125,21 @@ class IdempotencyGuard
             }
         }
 
+        return $this->perform($record, $token, $operation, $isRetryable, $leased);
+    }
+
+    private function perform(IdempotencyKey $record, string $token, Closure $operation, ?Closure $isRetryable, bool $leased): array
+    {
+        $lease = $leased ? new IdempotencyLease((string) $record->getKey(), $token) : null;
+        /* Only the current owner may write the outcome. */
+        $owned = fn () => $lease === null
+            ? IdempotencyKey::whereKey($record->getKey())
+            : IdempotencyKey::whereKey($record->getKey())->where('response->lease', $token);
+
         try {
-            $response = $operation();
+            $response = $lease === null ? $operation() : $operation($lease);
         } catch (\Throwable $e) {
-            $record->update(['status' => 'failed', 'response' => ['error' => $e->getMessage()]]);
+            $owned()->where('status', 'in_progress')->update(['status' => 'failed', 'response' => json_encode(['error' => $e->getMessage()])]);
             throw $e;
         }
 
@@ -103,9 +155,9 @@ class IdempotencyGuard
          */
         $retryable = $isRetryable !== null && $isRetryable($response);
 
-        $record->update([
+        $owned()->update([
             'status' => $retryable ? 'failed' : 'completed',
-            'response' => $response,
+            'response' => json_encode($lease === null ? $response : $response + ['lease' => $token]),
         ]);
 
         return ['replayed' => false, 'response' => $response];

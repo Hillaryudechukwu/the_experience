@@ -55,7 +55,8 @@
     "audit:production": "node scripts/check-production-audit.mjs",
     "typecheck": "tsc --noEmit",
     "test:browser": "playwright test",
-    "test:browser:ui": "playwright test --ui"
+    "test:browser:ui": "playwright test --ui",
+    "test:e2e": "playwright test -c playwright.e2e.config.ts"
   },
   "private": true,
   "overrides": {

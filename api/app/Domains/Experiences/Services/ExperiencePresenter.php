@@ -72,9 +72,15 @@ class ExperiencePresenter
         ?CarbonImmutable $now = null,
         ?Actor $actor = null,
     ): array {
-        $now ??= CarbonImmutable::now();
         $place = $experience->place;
         $hours = new OpeningHours($place?->opening_hours);
+
+        /* Opening hours are the venue's own wall clock. "Now" is an instant,
+           so it is moved into the venue's zone (never re-read as wall time):
+           a traveller in London looking at a Bangkok temple gets Bangkok's
+           open/closed answer and a closing time with Bangkok's offset. */
+        $venueZone = $this->venueTimezone($experience);
+        $now = ($now ?? CarbonImmutable::now())->setTimezone($venueZone ?? 'UTC');
 
         return [
             'id' => $experience->id,
@@ -113,7 +119,9 @@ class ExperiencePresenter
                     'schedule' => $hours->toArray(),
                     'open_now' => $hours->isOpenAt($now),
                     'always_open' => $hours->isAlwaysOpenOn($now),
-                    'closes_at' => $hours->closesAt($now)?->toIso8601String(),
+                    'closes_at' => $venueZone === null ? null : $hours->closesAt($now)?->toIso8601String(),
+                    'timezone' => $venueZone,
+                    'fits_before_close' => $this->fitsBeforeClose($hours, $now, $venueZone, $scored, $experience),
                     'freshness' => ($place?->openingHoursFreshness() ?? Freshness::unknown())->toArray(),
                 ],
                 'rating' => $place?->rating === null ? null : [
@@ -208,5 +216,47 @@ class ExperiencePresenter
         }
 
         return $grouped;
+    }
+
+    /** The venue's IANA zone, else its destination's. Null when neither is a real zone. */
+    private function venueTimezone(Experience $experience): ?string
+    {
+        foreach ([$experience->place?->timezone, $experience->destination?->timezone] as $zone) {
+            if (is_string($zone) && $zone !== '' && in_array($zone, \DateTimeZone::listIdentifiers(), true)) {
+                return $zone;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether a visit started now can be finished before closing: travel
+     * there plus the expected visit, against the venue's closing instant.
+     * Null when any input is unknown, so nothing is promised by guess.
+     */
+    private function fitsBeforeClose(OpeningHours $hours, CarbonImmutable $now, ?string $zone, ?ScoredExperience $scored, Experience $experience): ?bool
+    {
+        if ($zone === null) {
+            return null;
+        }
+
+        $open = $hours->isOpenAt($now);
+        if ($open !== true) {
+            return $open;   // false: closed now; null: hours unknown
+        }
+
+        $closes = $hours->closesAt($now);
+        if ($closes === null && $hours->isAlwaysOpenOn($now)) {
+            return true;
+        }
+        $travel = $scored?->candidate->travel?->minutes;
+        if ($closes === null || $travel === null) {
+            return null;
+        }
+
+        $minutes = max(1, (int) $experience->expected_duration_minutes);
+
+        return $now->addMinutes($travel + $minutes) <= $closes;
     }
 }

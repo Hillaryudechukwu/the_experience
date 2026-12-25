@@ -220,6 +220,7 @@ final readonly class VisitWindowValidator
                     'warning',
                     'Travel time from the previous stop could not be checked.',
                     true,
+                    ['direction' => 'inbound'],
                 );
             } elseif ($travelBeforeUnknown || $travelBefore === null) {
                 $issues[] = $this->issue(
@@ -227,6 +228,7 @@ final readonly class VisitWindowValidator
                     'warning',
                     'Travel time from the previous stop is unknown.',
                     true,
+                    ['direction' => 'inbound'],
                 );
             } else {
                 $earliest = $previousEnd->addMinutes($travelBefore + $inboundBuffer);
@@ -245,7 +247,7 @@ final readonly class VisitWindowValidator
                             $shortfall,
                         ),
                         false,
-                        ['shortfall_minutes' => $shortfall],
+                        ['shortfall_minutes' => $shortfall, 'direction' => 'inbound'],
                     );
                 }
             }
@@ -261,6 +263,7 @@ final readonly class VisitWindowValidator
                     'warning',
                     'Travel time to the next stop could not be checked.',
                     true,
+                    ['direction' => 'outbound'],
                 );
             } elseif ($travelAfterUnknown || $travelAfter === null) {
                 $issues[] = $this->issue(
@@ -268,6 +271,7 @@ final readonly class VisitWindowValidator
                     'warning',
                     'Travel time to the next stop is unknown.',
                     true,
+                    ['direction' => 'outbound'],
                 );
             } else {
                 $latestFinish = $nextCommitment->subMinutes($travelAfter + $outboundBuffer);
@@ -286,7 +290,7 @@ final readonly class VisitWindowValidator
                             $nextCommitment->format('H:i'),
                         ),
                         false,
-                        ['shortfall_minutes' => $shortfall],
+                        ['shortfall_minutes' => $shortfall, 'direction' => 'outbound'],
                     );
                 }
             }

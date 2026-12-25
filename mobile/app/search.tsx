@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { AccessibilityInfo, Pressable, TextInput, View } from 'react-native';
 
-import { ApiError, API_URL } from '../src/api/client';
+import { ApiError } from '../src/api/client';
 import { useSearch } from '../src/api/hooks';
 import { ExperienceCardView } from '../src/components/ExperienceCard';
 import { Icon } from '../src/components/Icon';
+import { TravelLimitNotice } from '../src/components/TravelLimitNotice';
 import {
   Button,
   Chip,
@@ -21,6 +22,7 @@ import {
 import { useSession } from '../src/store/session';
 import { radius, space, useTheme } from '../src/theme';
 import { useBackTo } from '../src/lib/navigation';
+import { travelLimitView, withoutTravelEcho, type TravelOverride } from '../src/lib/travelLimit';
 import { useDebounced } from '../src/lib/useDebounced';
 
 const EXAMPLES = [
@@ -37,7 +39,7 @@ function searchFailureMessage(error: unknown): string {
     return error.message;
   }
 
-  return `Could not reach the search service at ${API_URL}. Check your connection and try again.`;
+  return 'We could not reach search. Check your connection and try again.';
 }
 
 function has(value: unknown): boolean {
@@ -101,12 +103,24 @@ export default function Search() {
   const debounced = useDebounced(query.trim());
   const submitted = immediate || debounced;
 
-  const search = useSearch(submitted, submitted.length > 2);
+  /* A change to the travel limit belongs to the words it was made for. */
+  const [adjusted, setAdjusted] = useState<{ query: string; travel: TravelOverride } | null>(null);
+  const travel = adjusted?.query === submitted ? adjusted.travel : undefined;
+  /* The search is sent from here, so a new location has to run it again. */
+  useSession((state) => state.coords);
+
+  const search = useSearch(submitted, submitted.length > 2, travel);
   const results = search.data?.data ?? [];
   const interpreted = search.data?.interpreted;
   const responseQuery = (interpreted?.query ?? submitted).trim();
   const city = useSession((state) => state.destinationName);
-  const structured = (interpreted?.understood_as ?? []).filter((token) => token.trim() !== '');
+  const understood = interpreted?.understood_as ?? [];
+  const limit = travelLimitView(search.data?.travel_constraint, understood, results.length);
+  const structured = [
+    ...withoutTravelEcho(understood).filter((token) => token.trim() !== ''),
+    ...(limit.chip ? [limit.chip] : []),
+  ];
+  const travelMessage = (limit.notice ?? limit.empty)?.message;
   const searched = submitted.length > 2 && !search.isLoading && !search.isError && !!search.data;
   const advice = emptyAdvice(interpreted, submitted);
 
@@ -116,10 +130,16 @@ export default function Search() {
 
     AccessibilityInfo.announceForAccessibility(
       results.length === 0
-        ? `No matches for ${submitted}`
-        : `${results.length} ${results.length === 1 ? 'experience fits' : 'experiences fit'} this`,
+        ? (travelMessage ?? `No matches for ${submitted}`)
+        : [
+            `${results.length} ${results.length === 1 ? 'experience fits' : 'experiences fit'} this`,
+            ...(travelMessage ? [travelMessage] : []),
+          ].join('. '),
     );
-  }, [searched, results.length, submitted]);
+  }, [searched, results.length, submitted, travelMessage]);
+
+  const changeTravel = (change: TravelOverride) =>
+    setAdjusted({ query: submitted, travel: { ...travel, ...change } });
 
   /* Tapping an example, or clearing: both should take effect at once. */
   const run = (text: string) => {
@@ -180,7 +200,7 @@ export default function Search() {
             }}
           />
           {query.length > 0 ? (
-            <Pressable onPress={() => run('')} hitSlop={10} accessibilityLabel="Clear">
+            <Pressable onPress={() => run('')} hitSlop={10} accessibilityRole="button" accessibilityLabel="Clear">
               <Icon name="close" size={18} color={colors.text.tertiary} />
             </Pressable>
           ) : null}
@@ -260,7 +280,20 @@ export default function Search() {
         </Gutter>
       ) : null}
 
-      {search.data?.notice ? (
+      {limit.notice && !search.isError ? (
+        <Gutter style={{ marginTop: space.sm }}>
+          <TravelLimitNotice
+            key={submitted}
+            notice={limit.notice}
+            minutes={search.data?.travel_constraint?.max_minutes ?? 0}
+            onChange={changeTravel}
+            onRetry={() => void search.refetch()}
+          />
+        </Gutter>
+      ) : null}
+
+      {/* The server's own sentence about the limit would only repeat the one above. */}
+      {search.data?.notice && !travelMessage ? (
         <Gutter style={{ marginTop: space.sm }}>
           <Note tone="info">{search.data.notice}</Note>
         </Gutter>
@@ -286,7 +319,15 @@ export default function Search() {
 
       {searched && results.length === 0 ? (
         <Gutter>
-          {advice.freeText ? (
+          {limit.empty ? (
+            <TravelLimitNotice
+              key={submitted}
+              notice={limit.empty}
+              minutes={search.data?.travel_constraint?.max_minutes ?? 0}
+              onChange={changeTravel}
+              onRetry={() => void search.refetch()}
+            />
+          ) : advice.freeText ? (
             <EmptyState
               title={`No matches for ‘${submitted}’${city ? ` in ${city}` : ''}`}
               body="Check the spelling, try fewer or simpler words, or clear the search and start again."

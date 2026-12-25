@@ -1,7 +1,7 @@
-import { useBuildItinerary, useCreateTrip, useTrip } from '../api/hooks';
-import { useSession } from '../store/session';
+import { useTrip } from '../api/hooks';
 import { confirmAction } from './alert';
 import { stayRangeLabel } from './format';
+import { buildFailureMessage, useBuildPlan } from './useBuildPlan';
 
 /**
  * Making the plan match the dates, once the dates have moved.
@@ -24,11 +24,8 @@ import { stayRangeLabel } from './format';
  */
 export function usePlanForDates(journeyId: string | null, tripId: string | null) {
   const { data: trip } = useTrip(tripId);
-  const build = useBuildItinerary();
-  const createTrip = useCreateTrip();
-  const setTrip = useSession((s) => s.setTrip);
-
-  const working = build.isPending || createTrip.isPending;
+  const plan = useBuildPlan(journeyId, tripId);
+  const working = plan.sending;
 
   /*
    * Whether we actually know there is no plan, as opposed to not having been
@@ -51,31 +48,35 @@ export function usePlanForDates(journeyId: string | null, tripId: string | null)
     const hadPlan = !!trip?.itinerary || planUnknown;
 
     const run = async () => {
-      try {
-        let id = tripId;
-
-        if (!id) {
-          if (!journeyId) {
-            handlers.onDone();
-            return;
-          }
-
-          const created = await createTrip.mutateAsync(journeyId);
-          await setTrip(created.id);
-          id = created.id;
-        }
-
-        await build.mutateAsync({ tripId: id });
+      if (!tripId && !journeyId) {
         handlers.onDone();
+        return;
+      }
+
+      const where = hadPlan ? 'your trip' : 'the Plan tab';
+      try {
+        const outcome = await plan.build();
+        switch (outcome?.kind) {
+          case 'in_progress':
+            handlers.onFailed(`Your dates are saved and the plan is still being built. It will appear on ${where}.`);
+            return;
+          case 'recovery_pending':
+            handlers.onFailed(
+              `Your dates are saved, but we lost touch while the plan was being built. Open ${where} to check on it.`,
+            );
+            return;
+          default:
+            handlers.onDone();
+        }
       } catch (cause) {
         /* The dates saved; only the plan did not. Saying nothing would leave
            the new range above the old plan — and neither screen can retry,
            because once the journey refetches the dates match and there is
            nothing left to save. So name the control that can. */
-        const why = cause instanceof Error ? ` (${cause.message})` : '';
+        const why = buildFailureMessage(cause);
 
         handlers.onFailed(
-          `Your dates are saved, but the plan did not build${why}. ${
+          `Your dates are saved, but the plan did not build. ${why} ${
             hadPlan ? 'Use Rebuild on your trip to try again.' : 'Open your trip to build it there.'
           }`,
         );

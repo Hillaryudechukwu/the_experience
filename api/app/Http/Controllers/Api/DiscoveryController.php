@@ -12,6 +12,7 @@ use App\Domains\Discovery\Services\EventFinder;
 use App\Domains\Discovery\Services\LiveIntentStore;
 use App\Domains\Discovery\Services\NameRelevance;
 use App\Domains\Discovery\Services\PrimaryActionComposer;
+use App\Domains\Discovery\Services\TravelConstraint;
 use App\Domains\Experiences\Models\Experience;
 use App\Domains\Experiences\Services\ExperiencePresenter;
 use App\Domains\Itineraries\DTO\DateNightStop;
@@ -26,6 +27,7 @@ use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 
 /**
@@ -82,9 +84,14 @@ class DiscoveryController extends ApiController
     /** Spec s5.6 — universal natural-language search. */
     public function search(Request $request): JsonResponse
     {
-        $request->validate(['q' => ['required', 'string', 'max:300']]);
+        $request->validate([
+            'q' => ['required', 'string', 'max:300'],
+            /* Adjust the travel limit read from the sentence: 0 drops it. */
+            'max_travel_minutes' => ['sometimes', 'integer', 'min:0', 'max:240'],
+            'travel_mode' => ['sometimes', Rule::in(['walk', 'transit'])],
+        ]);
 
-        $parsed = $this->intents->parse($request->input('q'), CarbonImmutable::now());
+        $parsed = $this->withTravelOverride($this->intents->parse($request->input('q'), CarbonImmutable::now()), $request);
 
         $input = array_merge(
             $this->common($request, 'search'),
@@ -109,6 +116,20 @@ class DiscoveryController extends ApiController
                 ? null
                 : $this->primary->fromCard($payload['data'][0]);
         }
+        /* "within 20 minutes" was applied, or not, before the results were
+           ranked and limited (TravelConstraint). Here it is only explained. */
+        $travel = $payload['travel_constraint'] ?? null;
+        if (is_array($travel)) {
+            $minutes = (int) $travel['max_minutes'];
+            if ($travel['applied'] && $payload['data'] === []) {
+                $payload['primary'] = null;
+                $payload['notice'] = sprintf('Nothing matched within %d minutes of where you are. Allow more travel time to see more.', $minutes);
+            } elseif (! $travel['applied']) {
+                $payload['notice'] = TravelConstraint::notAppliedNotice((string) $travel['reason'], $minutes);
+                Log::info('search.travel_limit_not_applied', ['reason' => $travel['reason']]);
+            }
+        }
+
         $payload['interpreted'] = [
             'understood_as' => $parsed['echo'],
             'filters' => $input,
@@ -116,6 +137,28 @@ class DiscoveryController extends ApiController
         ];
 
         return response()->json($payload);
+    }
+
+    /** Applies "allow more time", "on foot" or "no limit" to a limit the sentence asked for. */
+    private function withTravelOverride(array $parsed, Request $request): array
+    {
+        $asked = $parsed['filters']['max_travel_minutes'] ?? null;
+        if ($asked === null || ! $request->hasAny(['max_travel_minutes', 'travel_mode'])) {
+            return $parsed;
+        }
+
+        $mode = $parsed['filters']['travel_mode'] ?? null;
+        $minutes = (int) $request->input('max_travel_minutes', $asked);
+        $newMode = $request->input('travel_mode', $mode);
+        unset($parsed['filters']['max_travel_minutes'], $parsed['filters']['travel_mode']);
+        $parsed['echo'] = array_values(array_diff($parsed['echo'], [IntentParser::travelEcho((int) $asked, $mode)]));
+
+        if ($minutes > 0) {
+            $parsed['filters'] += array_filter(['max_travel_minutes' => $minutes, 'travel_mode' => $newMode]);
+            $parsed['echo'][] = IntentParser::travelEcho($minutes, $newMode);
+        }
+
+        return $parsed;
     }
 
     /** Clears fields on the live intent without touching the rest of it. */
@@ -431,6 +474,7 @@ class DiscoveryController extends ApiController
                 ? null
                 : $this->primary->compose($result['results'][0]),
             'recommendation_set_id' => $result['set']->id,
+            'travel_constraint' => $result['travel_constraint'] ?? null,
             'context' => $this->contextPayload($result['context']),
             'candidates_considered' => $result['set']->candidates_considered,
             'active_intent' => $result['intent'],

@@ -1,6 +1,7 @@
 import { isCancelledError, keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { ApiError, clearIdentity, http, setAuthToken } from './client';
+import { actorScope, ApiError, clearIdentity, http, setAuthToken } from './client';
+import { pendingGenerations } from './generationStore';
 import { useAppLock } from '../store/appLock';
 import { showAlert } from '../lib/alert';
 import type {
@@ -28,6 +29,8 @@ import type {
   Trip,
 } from './types';
 import { discoveryPayload, useSession } from '../store/session';
+import { newIdempotencyKey } from '../lib/idempotency';
+import type { TravelOverride } from '../lib/travelLimit';
 import {
   MismatchBudget,
   PlanIdentityMismatch,
@@ -41,14 +44,7 @@ import {
   type PlanReview,
 } from './planCheck';
 
-/** Stable per-intent key so a retried tap cannot create a second booking. */
-export function newIdempotencyKey(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-
-  return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
-}
+export { newIdempotencyKey };
 
 const wrapped = <T>(p: Promise<{ data: T }>) => p.then((r) => r.data);
 
@@ -394,8 +390,8 @@ export function useDiscovery(
   });
 }
 
-export function useSearch(query: string, enabled: boolean) {
-  const body = discoveryPayload({ q: query });
+export function useSearch(query: string, enabled: boolean, travel: TravelOverride = {}) {
+  const body = discoveryPayload({ q: query, ...travel });
 
   return useQuery({
     enabled: enabled && query.trim().length > 2,
@@ -570,6 +566,7 @@ export function useDeleteAccount() {
             : undefined,
       ),
     onSuccess: async () => {
+      await pendingGenerations.forget(await actorScope()).catch(() => {});
       await clearIdentity();
       useAppLock.getState().onSignedOut();
       client.clear();
@@ -792,7 +789,10 @@ export function useUpdateJourney(journeyId: string) {
   return useMutation({
     mutationFn: (body: Record<string, unknown>) =>
       wrapped(http.patch<{ data: Journey }>(`/journeys/${journeyId}`, body)),
-    onSuccess: () => {
+    onSuccess: (journey) => {
+      /* At once, not after the refetch: a build asked for next has to be for
+         these answers, not the ones they replaced. */
+      client.setQueryData(keys.journey(journeyId), journey);
       client.invalidateQueries({ queryKey: keys.journey(journeyId) });
       client.invalidateQueries({ queryKey: ['discovery'] });
       client.invalidateQueries({ queryKey: ['trip'] });
@@ -832,7 +832,10 @@ export function useTrip(id: string | null) {
 
 export function useCreateTrip() {
   return useMutation({
-    mutationFn: (journeyId: string) => wrapped(http.post<{ data: Trip }>('/trips', { journey_id: journeyId })),
+    /* A journey has one trip. If an earlier answer was lost, asking again
+       returns the trip it made instead of making a second. */
+    mutationFn: (journeyId: string) =>
+      wrapped(http.post<{ data: Trip }>('/trips', { journey_id: journeyId, reuse_existing: true })),
   });
 }
 
@@ -1197,33 +1200,6 @@ export function useAcknowledgeRepeats(tripId: string | null) {
   });
 }
 
-export function useGenerateItinerary(tripId: string | null) {
-  const client = useQueryClient();
-
-  return useMutation({
-    mutationFn: (body: Record<string, unknown> = {}) =>
-      wrapped(http.post<{ data: Itinerary }>(`/trips/${tripId}/generate-itinerary`, body)),
-    onSuccess: () => client.invalidateQueries({ queryKey: keys.trip(tripId ?? '') }),
-  });
-}
-
-/**
- * Build a plan for a trip whose id is only known at call time.
- *
- * useGenerateItinerary binds its id when the component renders, which is no
- * use when the trip is created a moment before the plan is asked for — the
- * request would go to /trips/null/generate-itinerary.
- */
-export function useBuildItinerary() {
-  const client = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({ tripId, body = {} }: { tripId: string; body?: Record<string, unknown> }) =>
-      wrapped(http.post<{ data: Itinerary }>(`/trips/${tripId}/generate-itinerary`, body)),
-    onSuccess: (_result, { tripId }) => client.invalidateQueries({ queryKey: keys.trip(tripId) }),
-  });
-}
-
 export type ReplanResult = {
   message: string;
   trigger: { type: string; condition?: string; affects?: string } | null;
@@ -1454,13 +1430,22 @@ async function afterSignIn(client: ReturnType<typeof useQueryClient>) {
   ]);
 }
 
+/** Stores the sign-in, and brings along any build this device started as a guest. */
+async function signedInAs(result: { token: string; user: AuthUser }): Promise<void> {
+  const before = await actorScope();
+  await setAuthToken(result.token, result.user.id);
+  if (before.startsWith('guest:')) {
+    await pendingGenerations.move(before, await actorScope()).catch(() => {});
+  }
+}
+
 export function useRegister() {
   const client = useQueryClient();
 
   return useMutation({
     mutationFn: async (body: { name: string; email: string; password: string }) => {
       const result = await http.post<{ token: string; user: AuthUser }>('/auth/register', body);
-      await setAuthToken(result.token);
+      await signedInAs(result);
       return result.user;
     },
     onSuccess: () => afterSignIn(client),
@@ -1475,7 +1460,7 @@ export function useLogin() {
   return useMutation({
     mutationFn: async (body: { email: string; password: string }) => {
       const result = await http.post<{ token: string; user: AuthUser }>('/auth/login', body);
-      await setAuthToken(result.token);
+      await signedInAs(result);
       return result.user;
     },
     onSuccess: () => afterSignIn(client),
@@ -1527,7 +1512,7 @@ export function useIdentitySignIn() {
         id_token: body.id_token,
         ...(body.name ? { name: body.name } : {}),
       });
-      await setAuthToken(result.token);
+      await signedInAs(result);
       return result.user;
     },
     onSuccess: () => afterSignIn(client),
@@ -1549,6 +1534,10 @@ export function useLogout() {
       } catch {
         /* the token is about to be forgotten either way */
       }
+      /* An account's pending builds stay filed under it for next time. A
+         guest is about to stop existing, so theirs could never be asked for. */
+      const leaving = await actorScope();
+      if (leaving.startsWith('guest:')) await pendingGenerations.forget(leaving).catch(() => {});
       await clearIdentity();
       useAppLock.getState().onSignedOut();
       /*
