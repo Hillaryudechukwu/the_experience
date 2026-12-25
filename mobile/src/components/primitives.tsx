@@ -538,7 +538,8 @@ export function Note({
 
   const tones = {
     neutral: { bg: colors.background.sunken, fg: colors.text.secondary },
-    warning: { bg: colors.statusSoft.warning, fg: colors.status.warning },
+    /* Amber on pale amber is under 2:1, so a warning is read in the ordinary text colour. */
+    warning: { bg: colors.statusSoft.warning, fg: colors.text.primary },
     success: { bg: colors.statusSoft.open, fg: colors.status.open },
     info: { bg: colors.action.soft, fg: colors.action.onSoft },
   } as const;

@@ -256,6 +256,8 @@ test('a refused rebuild keeps the previous plan on screen', async ({ page }) => 
 test('leaving the screen mid-build does not start another build', async ({ page }) => {
   const server = await startTrip(page, { sends: ['slow'], slowMs: 2500 });
   await buildButton(page).click();
+  /* Mid-build means the server has the request; the id is saved on the device before it is sent. */
+  await expect.poll(() => server.posts.length).toBe(1);
   await page.goto('/search');
   await page.waitForTimeout(3000);
   await page.goto('/trip');
@@ -264,9 +266,24 @@ test('leaving the screen mid-build does not start another build', async ({ page 
   expect(server.plans).toHaveLength(1);
 });
 
+test('leaving in the instant after the tap leaves one build or none, and never two', async ({ page }) => {
+  const server = await startTrip(page, { sends: ['ok', 'ok'] });
+  await buildButton(page).click({ noWaitAfter: true });
+  await page.goto('/search');
+  await page.goto('/trip');
+  const stop = page.getByText('New Stop 1');
+  await expect(stop.or(buildButton(page))).toBeVisible({ timeout: 10_000 });
+  if (!(await stop.isVisible())) await buildButton(page).click();
+  await expect(stop).toBeVisible({ timeout: 10_000 });
+  expect(server.plans).toHaveLength(1);
+});
+
 test('after a failed build the screen still offers the same build', async ({ page }) => {
   const server = await startTrip(page, { sends: ['refuse', 'ok'] });
+  /* Until the refusal is in, a second tap is a double tap and is rightly ignored. */
+  const refused = page.waitForEvent('dialog');
   await buildButton(page).click();
+  expect((await refused).message()).toContain('previous plan was kept');
   await expect(buildButton(page)).toBeEnabled({ timeout: 10_000 });
   await buildButton(page).click();
   await expect(page.getByText('New Stop 1')).toBeVisible({ timeout: 10_000 });

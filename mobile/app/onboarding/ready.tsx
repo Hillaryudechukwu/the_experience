@@ -1,16 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { ApiError } from '../../src/api/client';
-import { useBuildItinerary, useCreateTrip, useDiscovery, useEntitlement, useJourney } from '../../src/api/hooks';
+import { useDiscovery, useEntitlement, useJourney, useTrip } from '../../src/api/hooks';
 import { ScoreRing } from '../../src/components/ExperienceScore';
+import { GenerationNotice } from '../../src/components/GenerationNotice';
 import { Icon } from '../../src/components/Icon';
 import { Photo } from '../../src/components/Photo';
 import { Button, Card, CardPress, Gutter, Loading, Note, Row, Screen, T } from '../../src/components/primitives';
 import { buildPlanCtaLabel, clock, conditionLabel, stayDayCount } from '../../src/lib/format';
 import { registerForPush } from '../../src/lib/push';
 import { SLOW_BUILD_AFTER_MS, SLOW_BUILD_MESSAGE } from '../../src/lib/generationRequest';
+import { buildFailureMessage, useBuildPlan } from '../../src/lib/useBuildPlan';
+import { useAnnounce } from '../../src/lib/useAnnounce';
 import { useSlowFlag } from '../../src/lib/useSlowFlag';
 import { useSession } from '../../src/store/session';
 import { radius, space, useTheme } from '../../src/theme';
@@ -51,18 +54,20 @@ export default function Ready() {
     }
   }, [preparing, preparingBody?.import_id, session]);
 
-  const createTrip = useCreateTrip();
-  const buildItinerary = useBuildItinerary();
+  const plan = useBuildPlan(session.journeyId, session.tripId);
+  const { building } = plan;
+  /* Back here after a build that finished: open that plan, never a second one. */
+  const { data: trip } = useTrip(session.tripId);
+  const built = !!trip?.itinerary;
   const [buildError, setBuildError] = useState<string | null>(null);
-  const building = createTrip.isPending || buildItinerary.isPending;
-  const slowBuild = useSlowFlag(building, SLOW_BUILD_AFTER_MS);
-  /* Set before anything is awaited: isPending lags a render behind a double tap. */
-  const buildStarted = useRef(false);
+  const slowBuild = useSlowFlag(plan.sending, SLOW_BUILD_AFTER_MS);
+  useAnnounce(slowBuild ? SLOW_BUILD_MESSAGE : plan.sending ? 'Building your plan…' : null);
+  const openPlan = () => router.replace('/(tabs)/trip');
 
   /* The button promises a plan, so it builds one rather than opening an
      empty Plan tab that asks the same question again. */
   const build = async () => {
-    if (building || buildStarted.current) return;
+    if (building) return;
 
     if (!canUse) {
       router.replace('/paywall');
@@ -74,24 +79,19 @@ export default function Ready() {
       return;
     }
 
+    if (built) {
+      openPlan();
+      return;
+    }
+
     setBuildError(null);
-    buildStarted.current = true;
 
     try {
-      let tripId = session.tripId;
-
-      if (!tripId) {
-        const created = await createTrip.mutateAsync(session.journeyId);
-        await session.setTrip(created.id);
-        tripId = created.id;
-      }
-
-      await buildItinerary.mutateAsync({ tripId });
-      router.replace('/(tabs)/trip');
+      const outcome = await plan.build();
+      /* Only with a plan to show. Anything else is explained on this screen. */
+      if (outcome?.kind === 'completed' || outcome?.kind === 'recovered') openPlan();
     } catch (cause) {
-      setBuildError(cause instanceof Error ? cause.message : 'The plan did not build. Try again from Plan.');
-    } finally {
-      buildStarted.current = false;
+      setBuildError(buildFailureMessage(cause));
     }
   };
 
@@ -103,7 +103,9 @@ export default function Ready() {
         ? 'Go to home'
         : building
           ? multiDayBuildingLabel(days)
-          : buildPlanCtaLabel(days);
+          : built
+            ? 'See my plan'
+            : buildPlanCtaLabel(days);
 
   useEffect(() => {
     registerForPush().catch(() => {});
@@ -206,6 +208,13 @@ export default function Ready() {
       ) : null}
 
       <Gutter style={{ marginTop: space.xxl, gap: space.sm }}>
+        <GenerationNotice
+          recovery={plan.recovery}
+          sending={plan.sending}
+          onBuild={() => void build()}
+          onViewLatest={openPlan}
+          onSignIn={() => router.push('/account/login')}
+        />
         {buildError ? <Note tone="warning">{buildError}</Note> : null}
         <Button
           label={ctaLabel}
@@ -216,7 +225,7 @@ export default function Ready() {
           disabled={entitlement.isLoading}
         />
         <View accessibilityLiveRegion="polite">
-          {building && days !== null && days > 7 ? (
+          {plan.sending && days !== null && days > 7 ? (
             <T variant="small" color={colors.text.secondary} style={{ textAlign: 'center' }}>
               Planning {days} days takes a little longer.
             </T>

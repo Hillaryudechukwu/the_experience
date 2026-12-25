@@ -26,6 +26,8 @@ export type ErrorLike = { status?: number; body?: unknown };
 export type OperationStatus = {
   status: 'completed' | 'in_progress' | 'failed' | 'unknown';
   itinerary_id: string | null;
+  /** In progress, but its worker died: sending the same id again takes it over. */
+  stale?: boolean;
 };
 
 export type GenerationDeps<T> = {
@@ -40,7 +42,7 @@ export type GenerationDeps<T> = {
   retryDelayMs?: number;
 };
 
-export type GenerationOutcome<T> =
+export type SendOutcome<T> =
   | { kind: 'built'; result: T }
   | { kind: 'recovered'; itineraryId: string };
 
@@ -77,7 +79,7 @@ async function confirmed(
   }
 }
 
-export async function generateWithRecovery<T>(deps: GenerationDeps<T>): Promise<GenerationOutcome<T>> {
+export async function generateWithRecovery<T>(deps: GenerationDeps<T>): Promise<SendOutcome<T>> {
   const wait = deps.wait ?? sleep;
   const maxRetries = deps.maxRetries ?? 2;
   const delay = deps.retryDelayMs ?? 3000;
@@ -87,7 +89,8 @@ export async function generateWithRecovery<T>(deps: GenerationDeps<T>): Promise<
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (attempt > 0) {
-      if (running || isStillRunning(lastError)) await wait(delay);
+      /* The first re-check is immediate; later ones give the network time. */
+      if (running || isStillRunning(lastError) || attempt > 1) await wait(delay);
 
       /* Ask before resending: the dropped build may have finished. */
       const status = await confirmed(deps.operationStatus, deps.operationId);
@@ -115,4 +118,4 @@ export async function generateWithRecovery<T>(deps: GenerationDeps<T>): Promise<
 export const SLOW_BUILD_AFTER_MS = 8000;
 
 export const SLOW_BUILD_MESSAGE =
-  'Still building. Each stop is checked against opening hours and travel time, which can take up to a minute. Keep this screen open.';
+  'Still building. Each stop is checked against opening hours and travel time, which can take up to a minute. You can leave this screen and come back to it.';
