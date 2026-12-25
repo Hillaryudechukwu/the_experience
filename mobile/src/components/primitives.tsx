@@ -80,6 +80,10 @@ export function Screen({
         contentStyle,
       ]}
       keyboardShouldPersistTaps="handled"
+      /* iOS: make room for the keyboard and keep the focused field above it.
+         Without this the number pad covered the child-age boxes at the foot
+         of onboarding, error message and all. */
+      automaticallyAdjustKeyboardInsets
       showsVerticalScrollIndicator={false}
       refreshControl={refreshControl}
       onLayout={(event) => {
