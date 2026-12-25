@@ -23,12 +23,11 @@ Merging, deploying and store submission are the owner's decisions. This document
 ## Platform recommendations (for the owner)
 
 - **Web:** fit to ship after merge. Everything web-facing was exercised in the browser suite against a real API.
-- **iOS:** ship after a short device pass on the trip screen:
-  - double tap;
-  - background the app mid-build and return;
-  - switch Wi-Fi to cellular mid-build;
-  - the number pad on the child-age boxes.
-  The code paths are shared with web and tested there; the device behaviours are not.
+- **iOS:** the simulator pass (PR99-IOS-SIMULATOR-PASS.md) found two problems, both now fixed on this branch:
+  - Built with Xcode 27, the app crashed at launch on iOS 27. Fixed by turning on `enableSceneSupport`.
+  - The number pad hid the child-age box while typing.
+
+  Double tap, backgrounding, connection loss and recovery after a lost answer all passed. A real Wi-Fi to cellular switch on a physical phone, and the existing developer-facing offline error text, are still open.
 - **Android:** the same device pass as iOS, plus the back gesture during a build.
 
 ## Watch after release

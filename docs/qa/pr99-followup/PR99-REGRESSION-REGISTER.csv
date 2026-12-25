@@ -36,7 +36,10 @@ FAM08,PR99-05 ages not in snapshots or logs,ChildAgeJourneyTest::test_fam08_ages
 FAM09,PR99-05 onboarding UI end to end with the real seeded API,child-ages.spec.ts FAM09,PASS,"phone + small phone; fresh export; isolated DB experience_test_pr99_browser"
 G22,Rapid search switching in the real UI,search-switching.spec.ts (10 tests incl. 1 real-API),PASS,"Found and fixed: clear control lacked a button role"
 G23-WEB,Build safety in the real trip screen,generation-safety.spec.ts (9 tests),PASS,"Found and fixed: double tap built two plans"
-G23-DEVICE,"App backgrounded mid-build, OS network switch, real cellular latency",none,BLOCKED,"Needs a physical device or simulator run; not executed here"
+G23-IOS-SIM,"Double tap, app backgrounded mid-build, API unreachable, answer lost after commit (iOS 27.3 simulator)",PR99-IOS-SIMULATOR-PASS.md,PASS,"Manual simulator pass 25 Dec 2026"
+G23-DEVICE,"OS Wi-Fi to cellular switch, real cellular latency, physical device, Android",none,BLOCKED,"Simulator shares the Mac network; no physical device or Android emulator run"
+FAM-IOS-KEYBOARD,"Child-age box and its error stay visible while typing on iOS; Done closes the number pad",PR99-IOS-SIMULATOR-PASS.md,PASS,"Failed at da19e52; fixed and re-checked on the iOS 27.3 simulator"
+IOS-LAUNCH,"App launches when built with the iOS 27 SDK",PR99-IOS-SIMULATOR-PASS.md,PASS (FAIL on main without enableSceneSupport),"Crashes at launch without scene life cycle"
 SCEN-A,London family slow pace,TravellerScenarioTest::test_scenario_a_london_family_slow_pace,PASS,
 SCEN-B,Paris romantic dinner and sunset,TravellerScenarioTest::test_scenario_b_paris_romantic_dinner_and_sunset; test_scenario_b_without_inventory_does_not_fabricate_a_dinner,PASS,
 SCEN-C,Bangkok food and temples,GenerationReviewAgreementTest::test_g01; test_g02,PASS,"Historical invalid fixture preserved"
