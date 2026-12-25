@@ -45,6 +45,16 @@ final readonly class TravelConstraint
         return new self($minutes, $mode, $context->location === null ? 'none' : $context->locationPrecision);
     }
 
+    /** Why results are not limited, in the traveller's words. */
+    public static function notAppliedNotice(string $reason, int $minutes): string
+    {
+        return match ($reason) {
+            'mode_unsupported' => sprintf('We can only estimate walking and public transport times, so these are not limited to a %d-minute drive.', $minutes),
+            'routing_unavailable' => sprintf('Travel times are not available right now, so these are not limited to %d minutes away.', $minutes),
+            default => sprintf('We do not know where you are starting from, so these are not limited to %d minutes away. Share your location to apply it.', $minutes),
+        };
+    }
+
     /**
      * @param  list<ExperienceCandidate>  $candidates
      * @return array{0: list<ExperienceCandidate>, 1: array<string, mixed>}

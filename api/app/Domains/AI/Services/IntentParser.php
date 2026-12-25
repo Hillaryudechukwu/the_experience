@@ -66,7 +66,7 @@ class IntentParser
             if ($travel['mode'] !== null) {
                 $intent['filters']['travel_mode'] = $travel['mode'];
             }
-            $intent['echo'][] = sprintf('within %d minutes%s', $travel['minutes'], $travel['mode'] === 'walk' ? ' on foot' : '');
+            $intent['echo'][] = self::travelEcho($travel['minutes'], $travel['mode']);
             $text = str_replace($travel['phrase'], ' ', $text);
         }
 
@@ -226,6 +226,12 @@ class IntentParser
         }
 
         return array_filter($intent, fn ($v) => $v !== null && $v !== []) + ['kind' => $intent['kind'], 'filters' => array_filter($intent['filters'], fn ($v) => $v !== null), 'echo' => $intent['echo'], 'window_minutes' => $intent['window_minutes'], 'mood' => $intent['mood']];
+    }
+
+    /** How a travel limit is read back to the traveller. */
+    public static function travelEcho(int $minutes, ?string $mode): string
+    {
+        return sprintf('within %d minutes%s', $minutes, $mode === 'walk' ? ' on foot' : '');
     }
 
     private function freeText(string $text): ?string

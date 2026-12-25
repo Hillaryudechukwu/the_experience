@@ -6,6 +6,7 @@ namespace App\Domains\AI\Tools;
 
 use App\Domains\Destinations\Models\Destination;
 use App\Domains\Discovery\Services\ContextEngine;
+use App\Domains\Discovery\Services\TravelConstraint;
 use App\Domains\ExternalSources\Services\OfferService;
 use App\Domains\Experiences\Models\Experience;
 use App\Domains\Experiences\Services\ExperiencePresenter;
@@ -46,6 +47,8 @@ class AssistantToolbox
                         'exclude_categories' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Categories the traveller has asked not to be shown'],
                         'free_only' => ['type' => 'boolean'],
                         'max_price_minor' => ['type' => 'integer'],
+                        'max_travel_minutes' => ['type' => 'integer', 'description' => 'Only places this many minutes away or less. Check travel_limit.applied in the result: when it is false, say its note and do not claim the limit was met.'],
+                        'travel_mode' => ['type' => 'string', 'enum' => ['walk', 'transit', 'drive']],
                         'query' => ['type' => 'string'],
                         'limit' => ['type' => 'integer'],
                     ],
@@ -116,12 +119,21 @@ class AssistantToolbox
             'query' => $arguments['query'] ?? null,
             'radius_metres' => $arguments['radius_metres'] ?? null,
             'tonight' => $arguments['tonight'] ?? null,
+            'max_travel_minutes' => $arguments['max_travel_minutes'] ?? null,
+            'travel_mode' => $arguments['travel_mode'] ?? null,
         ], fn ($v) => $v !== null), ['surface' => 'assistant']);
 
         $result = $this->recommendations->recommend($actor, $input, (int) ($arguments['limit'] ?? 4));
 
+        $travel = $result['travel_constraint'];
+
         return [
             'recommendation_set_id' => $result['set']->id,
+            'travel_limit' => $travel === null ? null : [
+                'max_minutes' => $travel['max_minutes'],
+                'applied' => $travel['applied'],
+                'note' => $travel['applied'] ? null : TravelConstraint::notAppliedNotice((string) $travel['reason'], (int) $travel['max_minutes']),
+            ],
             'context' => [
                 'local_time' => $result['context']->now->format('H:i'),
                 'window_minutes' => $result['context']->windowMinutes(),

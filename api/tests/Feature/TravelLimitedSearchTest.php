@@ -200,6 +200,50 @@ class TravelLimitedSearchTest extends TestCase
         $this->assertStringContainsString('walking and public transport', $driving->json('notice'));
     }
 
+    /** PR99-09: the traveller can change or drop the limit without retyping the sentence. */
+    public function test_the_travel_limit_can_be_changed_or_removed(): void
+    {
+        $near = $this->venue('Near', 0.003);
+        $far = $this->venue('Far', 0.06);
+        $ids = fn (TestResponse $r) => collect($r->json('data'))->pluck('id')->sort()->values()->all();
+        $both = collect([$near->id, $far->id])->sort()->values()->all();
+
+        $removed = $this->search('History within 20 minutes', extra: ['max_travel_minutes' => 0]);
+        $this->assertSame($both, $ids($removed));
+        $this->assertNull($removed->json('travel_constraint'));
+        $this->assertNotContains('within 20 minutes', $removed->json('interpreted.understood_as'));
+
+        $wider = $this->search('History within 20 minutes', extra: ['max_travel_minutes' => 60]);
+        $this->assertSame($both, $ids($wider));
+        $this->assertSame(60, $wider->json('travel_constraint.max_minutes'));
+        $this->assertContains('within 60 minutes', $wider->json('interpreted.understood_as'));
+
+        $onFoot = $this->search('History within 15 minutes by car', extra: ['travel_mode' => 'walk']);
+        $this->assertTrue($onFoot->json('travel_constraint.applied'));
+        $this->assertSame('walk', $onFoot->json('travel_constraint.mode'));
+        $this->assertSame([$near->id], $ids($onFoot));
+
+        /* The override adjusts a limit that was asked for; it never invents one. */
+        $this->assertNull($this->search('History', extra: ['travel_mode' => 'walk'])->json('travel_constraint'));
+        $this->postJson('/api/discovery/search', ['q' => 'History', 'max_travel_minutes' => -5], ['X-Guest-Token' => $this->guest->token])->assertUnprocessable();
+    }
+
+    /** PR99-09: the guide honours the limit, and never claims one it could not apply. */
+    public function test_the_guide_does_not_claim_a_limit_it_did_not_apply(): void
+    {
+        $this->venue('Near', 0.003);
+        $this->venue('Far', 0.06);
+        $ask = fn (array $where) => $this->postJson('/api/assistant/message', ['message' => 'History within 20 minutes', 'destination' => $this->city->slug] + $where, ['X-Guest-Token' => $this->guest->token])->assertOk();
+
+        $applied = $ask(['lat' => self::LAT, 'lng' => self::LNG]);
+        $this->assertSame(['Near'], collect($applied->json('data.message.experiences'))->pluck('title')->all());
+
+        $unknown = $ask([]);
+        $text = json_encode($unknown->json('data.message'));
+        $this->assertStringNotContainsString('For within 20 minutes', $text);
+        $this->assertStringContainsString('do not know where you are starting from', $text);
+    }
+
     // ── fixtures ─────────────────────────────────────────────────────────
 
     private function venue(string $title, float $northOffset, array $attributes = [], array $categories = ['culture']): Experience
@@ -214,9 +258,9 @@ class TravelLimitedSearchTest extends TestCase
         ], $attributes));
     }
 
-    private function search(string $query, bool $withOrigin = true, int $limit = 12): TestResponse
+    private function search(string $query, bool $withOrigin = true, int $limit = 12, array $extra = []): TestResponse
     {
-        $body = ['q' => $query, 'destination_id' => $this->city->id, 'limit' => $limit];
+        $body = ['q' => $query, 'destination_id' => $this->city->id, 'limit' => $limit] + $extra;
         if ($withOrigin) {
             $body += ['lat' => self::LAT, 'lng' => self::LNG];
         }
