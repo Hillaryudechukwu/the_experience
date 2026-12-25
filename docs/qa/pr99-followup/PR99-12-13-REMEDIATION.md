@@ -43,7 +43,20 @@ Versions alone cannot order two reads. Accepting an older rebuild proposal makes
 
 ### Found along the way: A09 depended on the date
 
-`commercial.spec.ts` A09 plans a 07:00 stop on 25 December 2026. After 07:00 UTC today the app correctly stops offering that slot, so A09 failed on every build, including `fb48bc4`. The test now sets the browser clock to 05:00 that day. Its assertions are unchanged. Other browser fixtures also hard-code late-December 2026 dates: they pass today, but should be made relative.
+`commercial.spec.ts` A09 plans a 07:00 stop on 25 December 2026. After 07:00 UTC today the app correctly stops offering that slot, so A09 failed on every build, including `fb48bc4`. The test now sets the browser clock to 05:00 that day. Its assertions are unchanged.
+
+Other browser fixtures also contain fixed 2026 dates. To find out whether any of them depend on the day the suite runs, the whole browser suite was run with both the test process's clock and the browser's clock moved forward. The tooling was local and is not committed.
+
+| Shift | Result |
+|---|---|
+| +7 days | 548 passed, 2 skipped |
+| +30 days | 548 passed, 2 skipped |
+| +180 days (London summer time) | 548 passed; the date-night test fails in both phone sizes |
+| +400 days | 548 passed; the date-night test fails in both phone sizes |
+
+Date night is the only failure. It already uses a relative day (`DATE_NIGHT_DAY`, three days ahead), so under the shift it asks the real, unshifted API for a day half a year or more away. That is a limit of the simulation, not of the fixture.
+
+No other fixture date changes an outcome, because the app does not compare those dates with today. They are left fixed on purpose. Relative dates would make those tests less repeatable: London times would move by an hour in summer, and weekday labels would change.
 
 ## Invariants
 
@@ -157,5 +170,5 @@ Server queries per build are unchanged. A deadlock retry repeats the publish tra
 ## Known limits
 
 - The app has no analytics, so superseded or unconfirmed outcomes are not counted in production.
-- Hard-coded December 2026 dates in other browser fixtures will need the same treatment as A09.
+- The date-shift check above is not in CI. A fixture that starts comparing its dates with today would only show up on the day it breaks.
 - Regressions beyond what these tests cover remain possible.
