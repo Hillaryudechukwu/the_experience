@@ -36,32 +36,58 @@ const version = (plan: Itinerary): number | null => (Number.isFinite(plan.versio
 const revision = (plan: Itinerary): number | null => (Number.isFinite(plan.edit_revision) ? (plan.edit_revision as number) : null);
 
 /**
- * The trip to keep after an authoritative read. `cachedAfterRead` says the
- * cache was written by another read that finished after this one started.
+ * Whether a trip read from the server replaces the cached one. `cachedAfterRead`
+ * says the cache was written by another read that finished after this one started.
  *
  * Versions alone cannot order two reads: accepting an older rebuild proposal
  * makes a lower version current again. So a cache older than this read is
  * always replaced (this read is the newer truth), and one written meanwhile
  * is replaced only by a plan that is plainly newer than it.
  */
-export function adoptTrip<T extends { itinerary: Itinerary | null }>(cached: T | undefined, fresh: T, { cachedAfterRead }: { cachedAfterRead: boolean }): T | undefined {
-  if (fresh.itinerary?.is_current === false) return cached;
-  if (!cached || !cachedAfterRead) return fresh;
+function shouldAdoptTrip(cached: HasPlan | undefined, fresh: HasPlan, { cachedAfterRead }: { cachedAfterRead: boolean }): boolean {
+  if (fresh.itinerary?.is_current === false) return false;
+  if (!cached || !cachedAfterRead) return true;
 
-  return shouldAdoptItinerary(cached.itinerary, fresh.itinerary) ? fresh : cached;
+  return shouldAdoptItinerary(cached.itinerary, fresh.itinerary);
 }
 
+type HasPlan = { itinerary: Itinerary | null };
+
+/** The plan the app holds after a trip was read, which is not always the one read. */
+export type ItineraryAdoption =
+  | { kind: 'adopted'; itinerary: Itinerary }
+  /** The cache already held a newer plan, or a later edit of the same one. */
+  | { kind: 'newer_preserved'; itinerary: Itinerary }
+  /** The app holds no plan that is known to be current. */
+  | { kind: 'unverified' };
+
 /**
- * Write a trip just read from the server into the cache under `key`: cancel
- * any read of it still on its way, then keep whichever trip `adoptTrip` says.
+ * Write a trip just read from the server into the cache under `key`, unless
+ * the cache holds something newer, and say which plan the app now holds.
+ * Whatever is reported about the read must be about that plan (PR99-14).
+ *
+ * Any read of the trip still on its way is cancelled first. That takes a
+ * moment, so `isCurrent` is asked again before anything is written: the cache
+ * may belong to another account by then.
  */
-export async function adoptReadTrip<T extends { itinerary: Itinerary | null }>(
+export async function adoptReadTrip<T extends HasPlan>(
   client: QueryClient,
   key: QueryKey,
   fresh: T,
   readStartedAt: number,
-): Promise<void> {
+  isCurrent: () => boolean = () => true,
+): Promise<ItineraryAdoption> {
   await client.cancelQueries({ queryKey: key });
+  if (!isCurrent()) return { kind: 'unverified' };
+
   const cachedAt = client.getQueryState(key)?.dataUpdatedAt ?? 0;
-  client.setQueryData<T>(key, (cached) => adoptTrip(cached, fresh, { cachedAfterRead: cachedAt > readStartedAt }));
+  /* Returning undefined writes nothing. Returning the cached trip would stamp
+     it as just updated, and the next read would then be compared with that. */
+  const written = client.setQueryData<T>(key, (cached) =>
+    shouldAdoptTrip(cached, fresh, { cachedAfterRead: cachedAt > readStartedAt }) ? fresh : undefined,
+  );
+  const itinerary = (written ?? client.getQueryData<T>(key))?.itinerary;
+  if (!itinerary || itinerary.is_current === false) return { kind: 'unverified' };
+
+  return { kind: written ? 'adopted' : 'newer_preserved', itinerary };
 }

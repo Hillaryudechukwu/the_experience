@@ -148,6 +148,7 @@ class App {
       ((trip: string, found: unknown) => {
         const shown = handedOver(found);
         this.adopted.set(trip, [...(this.adopted.get(trip) ?? []), shown?.id ?? 'none']);
+        return { kind: 'adopted', itinerary: shown };
       }) as never,
       { wait: async () => {}, retryDelayMs: 0 },
     );

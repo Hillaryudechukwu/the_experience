@@ -37,8 +37,9 @@ function serviceFor(client: QueryClient): GenerationRecoveryService {
       trip: (tripId) => http.get<{ data: Trip }>(`/trips/${tripId}`).then((answer) => answer.data),
     },
     async (session) => ({ scope: await actorScope(), isCurrent: () => identityEpoch() === session }),
-    /* The cache moves only forward: see itineraryFreshness.ts (PR99-12). */
-    (tripId, { trip, readStartedAt }) => adoptReadTrip(client, keys.trip(tripId), trip, readStartedAt),
+    /* The cache moves only forward, and the outcome follows what it kept:
+       see itineraryFreshness.ts (PR99-12, PR99-14). */
+    (tripId, { trip, readStartedAt, isCurrent }) => adoptReadTrip(client, keys.trip(tripId), trip, readStartedAt, isCurrent),
   );
   services.set(client, service);
 
@@ -113,8 +114,8 @@ export function useBuildItinerary() {
       }
       client.setQueryData<Reconciliation>(recoveryKey(tripId), noteWaiting(outcome));
 
-      /* Every finished outcome has already put the trip, as just read from
-         the server, in the cache (PR99-12), so nothing is read again here. */
+      /* A finished outcome names the plan now in the cache (PR99-12, PR99-14),
+         so nothing is read again here. */
       return outcome;
     },
   });

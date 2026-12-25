@@ -6,6 +6,7 @@ import {
   type ErrorLike,
   type OperationStatus,
 } from './generationRequest';
+import type { ItineraryAdoption } from './itineraryFreshness';
 import {
   fingerprint,
   OperationNotSaved,
@@ -54,6 +55,9 @@ export type GenerationTransport = {
   status: (tripId: string, operationId: string) => Promise<OperationStatus>;
   trip: (tripId: string) => Promise<Trip>;
 };
+
+/** A trip the server just reported, when it was asked for, and for whom. */
+export type ReadTrip = { trip: Trip; readStartedAt: number; isCurrent: () => boolean };
 
 export type BuildRequest = {
   tripId: string;
@@ -114,10 +118,12 @@ export class GenerationRecoveryService {
     /** Who is signed in now, for a call made during `session`. */
     private readonly currentActor: (session: number) => Promise<Actor>,
     /**
-     * Put the trip as the server just reported it on screen. Runs before the
-     * record is dropped, and only with a trip whose plan is current.
+     * Put the trip as the server just reported it on screen, unless something
+     * newer is there already, and say which plan is there now. Runs before the
+     * record is dropped, and only with a trip whose plan is current. Writes
+     * nothing once `isCurrent` says no.
      */
-    private readonly adopt: (tripId: string, found: { trip: Trip; readStartedAt: number }) => void | Promise<void>,
+    private readonly adopt: (tripId: string, found: ReadTrip) => ItineraryAdoption | Promise<ItineraryAdoption>,
     private readonly timing: { wait?: (ms: number) => Promise<void>; retryDelayMs?: number } = {},
   ) {}
 
@@ -319,7 +325,12 @@ export class GenerationRecoveryService {
    * The one place a finished build becomes something on screen. The operation
    * made `expectedItineraryId`; the trip, read now, says which plan is
    * current. Only that current plan is ever shown, and the record goes only
-   * once it has been. `source` says whether the build's own answer arrived
+   * once it has been.
+   *
+   * The outcome is about the plan the app holds afterwards, not the one just
+   * read: something newer may have arrived while the read travelled (PR99-14).
+   *
+   * `source` says whether the build's own answer arrived
    * (`completed`) or this is a check after it was lost (`recovered`).
    *
    * The id is written down first, so a restart, a lost connection or an
@@ -359,15 +370,25 @@ export class GenerationRecoveryService {
       return this.keep(record, 'not_retrieved');
     }
 
-    await this.adopt(record.tripId, { trip, readStartedAt });
+    let adoption: ItineraryAdoption;
+    try {
+      adoption = await this.adopt(record.tripId, { trip, readStartedAt, isCurrent: actor.isCurrent });
+    } catch {
+      /* The build is done; only showing it failed. The next check reads again. */
+      adoption = { kind: 'unverified' };
+    }
     if (!actor.isCurrent()) return { kind: 'account_changed' };
-    await this.store.settleThrough(record);
+    if (adoption.kind === 'unverified' || !isItinerary(adoption.itinerary)) return this.keep(record, 'not_retrieved');
 
-    if (trip.itinerary.id !== itineraryId) {
-      return { kind: 'superseded', operationItineraryId: itineraryId, currentItineraryId: trip.itinerary.id };
+    const { itinerary } = adoption;
+    await this.store.settleThrough(record);
+    if (!actor.isCurrent()) return { kind: 'account_changed' };
+
+    if (itinerary.id !== itineraryId) {
+      return { kind: 'superseded', operationItineraryId: itineraryId, currentItineraryId: itinerary.id };
     }
 
-    return source === 'direct' ? { kind: 'completed', itinerary: trip.itinerary } : { kind: 'recovered', itinerary: trip.itinerary };
+    return source === 'direct' ? { kind: 'completed', itinerary } : { kind: 'recovered', itinerary };
   }
 
   private async pending(record: PendingGenerationOperation, reason: PendingReason): Promise<GenerationOutcome> {

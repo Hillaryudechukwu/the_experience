@@ -129,6 +129,7 @@ class App {
       async (session) => ({ scope: this.scope, isCurrent: () => this.session === session }),
       (trip, found) => {
         this.shown.set(trip, found.trip.itinerary?.id ?? null);
+        return { kind: 'adopted', itinerary: found.trip.itinerary! };
       },
       { wait: async () => {}, retryDelayMs: 0 },
     );
