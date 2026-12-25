@@ -1040,6 +1040,11 @@ class ItineraryPlanner
             }
         }
 
+        /* On MariaDB/MySQL the empty reads below take gap locks, and new trips
+           sit side by side at the end of the index, so first builds of two
+           different trips can deadlock on insert. InnoDB rolls one back whole
+           (the fenced operation result with it), and Laravel retries only such
+           concurrency errors, so that build simply runs again. */
         $itinerary = DB::transaction(function () use ($trip, $plans, $makeCurrent, $basis, $placements, $metrics, $journey, $beforePublish, $answers) {
             // Serialise concurrent generations for one trip so they can't both claim the next version.
             $trip->newQuery()->whereKey($trip->getKey())->lockForUpdate()->first();
@@ -1118,7 +1123,7 @@ class ItineraryPlanner
             }
 
             return $itinerary;
-        });
+        }, 3);
 
         /* Acknowledgements are recorded after commit: they may ask the
            routing provider, which must not happen while the trip is locked.
