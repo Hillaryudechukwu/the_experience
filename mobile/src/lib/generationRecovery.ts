@@ -113,8 +113,11 @@ export class GenerationRecoveryService {
     private readonly transport: GenerationTransport,
     /** Who is signed in now, for a call made during `session`. */
     private readonly currentActor: (session: number) => Promise<Actor>,
-    /** Put an authoritative trip or plan on screen. Runs before the record is dropped. */
-    private readonly adopt: (tripId: string, found: { trip: Trip } | { itinerary: Itinerary }) => void,
+    /**
+     * Put the trip as the server just reported it on screen. Runs before the
+     * record is dropped, and only with a trip whose plan is current.
+     */
+    private readonly adopt: (tripId: string, found: { trip: Trip; readStartedAt: number }) => void | Promise<void>,
     private readonly timing: { wait?: (ms: number) => Promise<void>; retryDelayMs?: number } = {},
   ) {}
 
@@ -224,17 +227,15 @@ export class GenerationRecoveryService {
         retryDelayMs: this.timing.retryDelayMs,
       });
       if (!actor.isCurrent()) return { kind: 'account_changed' };
-      if (sent.kind === 'recovered') return await this.readBack(actor, record, sent.itineraryId);
+      if (sent.kind === 'recovered') return await this.reconcilePublishedItinerary(actor, record, sent.itineraryId, 'recovery');
 
       const plan = sent.result;
       if (!isItinerary(plan)) return await this.pending(record, 'unreachable');
-      /* A replayed answer can describe a plan the trip has since replaced. */
-      if (plan.is_current === false) return await this.readBack(actor, record, plan.id);
 
-      this.adopt(tripId, { itinerary: plan });
-      await this.store.settleThrough(record);
-
-      return { kind: 'completed', itinerary: plan };
+      /* PR99-12: an answer says which plan this build made, not what the trip
+         holds now. It can arrive after another device has published, still
+         saying is_current: true. The trip is read before anything is shown. */
+      return await this.reconcilePublishedItinerary(actor, record, plan.id, 'direct');
     } catch (error) {
       if (error instanceof AccountChanged || !actor.isCurrent()) return { kind: 'account_changed' };
       if (isStillRunning(error)) {
@@ -268,7 +269,7 @@ export class GenerationRecoveryService {
     record: PendingGenerationOperation,
   ): Promise<GenerationOutcome | 'resend' | 'not_finished'> {
     if (record.state === 'completed_pending_reconciliation' && record.itineraryId) {
-      return this.readBack(actor, record, record.itineraryId);
+      return this.reconcilePublishedItinerary(actor, record, record.itineraryId, 'recovery');
     }
 
     let status: OperationStatus;
@@ -297,7 +298,9 @@ export class GenerationRecoveryService {
 
     switch (status.status) {
       case 'completed':
-        return status.itinerary_id ? this.readBack(actor, record, status.itinerary_id) : this.pending(record, 'unreachable');
+        return status.itinerary_id
+          ? this.reconcilePublishedItinerary(actor, record, status.itinerary_id, 'recovery')
+          : this.pending(record, 'unreachable');
       case 'in_progress':
         if (status.stale) return 'resend';
         await this.store.update(record, { state: 'in_progress' });
@@ -312,11 +315,27 @@ export class GenerationRecoveryService {
     }
   }
 
-  /** The operation made this plan: show it if it is still the trip's plan, then let the record go. */
-  private async readBack(actor: Actor, record: PendingGenerationOperation, itineraryId: string): Promise<GenerationOutcome> {
+  /**
+   * The one place a finished build becomes something on screen. The operation
+   * made `expectedItineraryId`; the trip, read now, says which plan is
+   * current. Only that current plan is ever shown, and the record goes only
+   * once it has been. `source` says whether the build's own answer arrived
+   * (`completed`) or this is a check after it was lost (`recovered`).
+   *
+   * The id is written down first, so a restart, a lost connection or an
+   * unreadable answer resumes here without sending the build again.
+   */
+  private async reconcilePublishedItinerary(
+    actor: Actor,
+    record: PendingGenerationOperation,
+    expectedItineraryId: string,
+    source: 'direct' | 'recovery',
+  ): Promise<GenerationOutcome> {
+    const itineraryId = expectedItineraryId;
     await this.store.update(record, { state: 'completed_pending_reconciliation', itineraryId });
 
     let trip: Trip;
+    const readStartedAt = Date.now();
     try {
       trip = await this.transport.trip(record.tripId);
     } catch (error) {
@@ -331,15 +350,24 @@ export class GenerationRecoveryService {
     }
 
     if (!actor.isCurrent()) return { kind: 'account_changed' };
-    /* An answer about some other trip, or without a plan, settles nothing. */
-    if (trip?.id !== record.tripId || !isItinerary(trip.itinerary)) return this.keep(record, 'not_retrieved');
+    /* An answer about some other trip, or without a plan, settles nothing.
+       Nor does one whose plan says it is not current (PR99-13): the trip
+       endpoint returns only the current plan, so that answer is inconsistent
+       and is checked again later rather than shown. A plan without the flag
+       (an older API) is the current one. */
+    if (trip?.id !== record.tripId || !isItinerary(trip.itinerary) || trip.itinerary.is_current === false) {
+      return this.keep(record, 'not_retrieved');
+    }
 
-    this.adopt(record.tripId, { trip });
+    await this.adopt(record.tripId, { trip, readStartedAt });
+    if (!actor.isCurrent()) return { kind: 'account_changed' };
     await this.store.settleThrough(record);
 
-    return trip.itinerary.id === itineraryId
-      ? { kind: 'recovered', itinerary: trip.itinerary }
-      : { kind: 'superseded', operationItineraryId: itineraryId, currentItineraryId: trip.itinerary.id };
+    if (trip.itinerary.id !== itineraryId) {
+      return { kind: 'superseded', operationItineraryId: itineraryId, currentItineraryId: trip.itinerary.id };
+    }
+
+    return source === 'direct' ? { kind: 'completed', itinerary: trip.itinerary } : { kind: 'recovered', itinerary: trip.itinerary };
   }
 
   private async pending(record: PendingGenerationOperation, reason: PendingReason): Promise<GenerationOutcome> {

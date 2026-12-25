@@ -127,7 +127,9 @@ class App {
       this.store,
       server.transport,
       async (session) => ({ scope: this.scope, isCurrent: () => this.session === session }),
-      (trip, found) => this.shown.set(trip, 'trip' in found ? (found.trip.itinerary?.id ?? null) : found.itinerary.id),
+      (trip, found) => {
+        this.shown.set(trip, found.trip.itinerary?.id ?? null);
+      },
       { wait: async () => {}, retryDelayMs: 0 },
     );
   }
@@ -582,12 +584,15 @@ test.describe('RECON: only the plan that was asked for counts', () => {
     }
   });
 
-  test('request costs: a normal build is one request, nothing pending is none, a recovery is two reads', async () => {
+  test('request costs: a normal build is a send and a trip read, nothing pending is none, a recovery is two reads', async () => {
     const app = fresh();
     await app.build();
-    expect([app.server.posts.length, app.server.statusCalls.length, app.server.tripCalls]).toEqual([1, 0, 0]);
+    /* PR99-12: the trip read that confirms the plan is current is made here,
+       in place of the trip refetch the screen used to make after every build,
+       so the app's total for a build is unchanged at two requests. */
+    expect([app.server.posts.length, app.server.statusCalls.length, app.server.tripCalls]).toEqual([1, 0, 1]);
     await app.reconcile();
-    expect([app.server.posts.length, app.server.statusCalls.length, app.server.tripCalls]).toEqual([1, 0, 0]);
+    expect([app.server.posts.length, app.server.statusCalls.length, app.server.tripCalls]).toEqual([1, 0, 1]);
 
     const lost = (await interrupted(true)).restart();
     const before = [lost.server.posts.length, lost.server.statusCalls.length, lost.server.tripCalls];

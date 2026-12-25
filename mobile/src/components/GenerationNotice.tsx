@@ -25,7 +25,8 @@ export function generationNotice(outcome: Reconciliation): Notice | null {
         case 'not_retrieved':
           return {
             tone: 'warning',
-            message: 'Your plan is ready, but we could not load it. Try checking again when you are online.',
+            message:
+              "Your plan has been created, but we couldn't confirm the latest version. We'll check again when you reconnect.",
             action: { label: 'Check again', does: 'check' },
           };
         case 'signed_out':

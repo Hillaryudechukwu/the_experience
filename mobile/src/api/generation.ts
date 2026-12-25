@@ -9,6 +9,7 @@ import {
 } from '../lib/generationRecovery';
 import { useSession } from '../store/session';
 import { actorScope, http, identityEpoch } from './client';
+import { adoptReadTrip } from '../lib/itineraryFreshness';
 import { pendingGenerations } from './generationStore';
 import { keys } from './hooks';
 import type { Itinerary, Journey, Trip } from './types';
@@ -36,11 +37,8 @@ function serviceFor(client: QueryClient): GenerationRecoveryService {
       trip: (tripId) => http.get<{ data: Trip }>(`/trips/${tripId}`).then((answer) => answer.data),
     },
     async (session) => ({ scope: await actorScope(), isCurrent: () => identityEpoch() === session }),
-    (tripId, found) => {
-      client.setQueryData<Trip>(keys.trip(tripId), (trip) =>
-        'trip' in found ? found.trip : trip && { ...trip, itinerary: found.itinerary },
-      );
-    },
+    /* The cache moves only forward: see itineraryFreshness.ts (PR99-12). */
+    (tripId, { trip, readStartedAt }) => adoptReadTrip(client, keys.trip(tripId), trip, readStartedAt),
   );
   services.set(client, service);
 
@@ -115,12 +113,9 @@ export function useBuildItinerary() {
       }
       client.setQueryData<Reconciliation>(recoveryKey(tripId), noteWaiting(outcome));
 
+      /* Every finished outcome has already put the trip, as just read from
+         the server, in the cache (PR99-12), so nothing is read again here. */
       return outcome;
-    },
-    onSuccess: (outcome, { tripId }) => {
-      /* Only a real change of plan is worth reading the trip again for. */
-      if (outcome.kind !== 'completed') return;
-      return client.invalidateQueries({ queryKey: keys.trip(tripId) });
     },
   });
 }

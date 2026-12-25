@@ -82,7 +82,7 @@ test('RECON02/03: the plan is ready but the trip will not load: kept, then shown
   server.dropAnswers = true;
   server.tripReads = 'drop';
   await buildButton(page).click();
-  await expect(page.getByText(/Your plan is ready, but we could not load it/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/Your plan has been created, but we couldn't confirm the latest version/)).toBeVisible({ timeout: 15_000 });
   expect(await pendingRecords(page)).toHaveLength(1);
 
   server.tripReads = 'ok';
@@ -201,7 +201,7 @@ test('RECON11: onboarding stays put while the plan is not there, then opens it',
   server.dropAnswers = true;
   server.tripReads = 'drop';
   await cta.click();
-  await expect(page.getByText(/Your plan is ready, but we could not load it/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/Your plan has been created, but we couldn't confirm the latest version/)).toBeVisible({ timeout: 15_000 });
   await expect(page).toHaveURL(/onboarding\/ready/);
   server.tripReads = 'ok';
   await page.getByRole('button', { name: 'Check again' }).click();
