@@ -200,3 +200,17 @@ export function gate() {
   const opened = new Promise<void>((resolve) => (open = resolve));
   return { open, wait: () => opened };
 }
+
+/**
+ * The device loses its connection and gets it back a minute later. The app
+ * then reads again whatever it holds that is older than 30 seconds, as it
+ * would by itself. Requests already on their way are not affected.
+ */
+export async function reconnectLater(page: Page) {
+  const now = await page.evaluate(() => Date.now());
+  await page.clock.setSystemTime(now + 60_000);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+  });
+}

@@ -20,6 +20,7 @@ import {
   type Sent,
   type Traveller,
 } from './harness';
+import { reconnectLater } from '../browser/tripServer';
 
 /*
  * PR99-10: the exported app, the real Laravel API and a real database. Every
@@ -429,4 +430,46 @@ test('E2E13: an ordinary build costs one send and one trip read, and shows its p
   expect(after.filter(isTripRead)).toHaveLength(1);
   expect(await renderedVersions(page)).toEqual(['Version 1']);
   await onePublishedPlan(who, connection);
+});
+
+/*
+ * PR99-14: the confirming trip read itself is overtaken. Laravel answered it
+ * with plan 1; while that answer travels, another device publishes plan 2 and
+ * this app's own trip refetch, on reconnect, brings plan 2 in.
+ */
+test('E2E14: a newer plan reaches the app while the read that confirms its build is in transit: kept, and said to be newer', async ({ page, request }) => {
+  const who = await traveller(request);
+  await watchRenderedVersions(page);
+  const connection = await openTrip(page, who);
+  const inTransit = deferred();
+  /* Trip reads answered once the build itself had been. */
+  const readsAfterBuild = () => {
+    const built = connection.answered.findIndex(isBuild);
+    return built < 0 ? 0 : connection.answered.slice(built).filter(isTripRead).length;
+  };
+  connection.holdAnswer = (r) => (isTripRead(r) && readsAfterBuild() === 1 ? inTransit.promise : undefined);
+
+  await buildButton(page).click();
+  await expect.poll(readsAfterBuild, { timeout: 30_000 }).toBe(1);
+  const [id] = connection.operationIds();
+  const held = await stored(who.tripId, [id]);
+  expect(held.itineraries.map((i) => [i.version, i.is_current])).toEqual([[1, true]]);
+
+  const newer = await buildElsewhere(request, who, `other-device-${randomUUID()}`);
+  await reconnectLater(page);
+  await expect(page.getByText('Version 2', { exact: false })).toBeVisible({ timeout: 15_000 });
+  expect(await pendingIds(page)).toEqual([id]);
+  inTransit.open();
+
+  await expect(page.getByText(/Your plan was updated elsewhere/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('Version 2', { exact: false })).toBeVisible();
+  expect(await renderedVersions(page)).toEqual(['Version 2']);
+  expect(await pendingIds(page)).toEqual([]);
+  expect(connection.builds()).toHaveLength(1);
+  expect(readsAfterBuild()).toBe(2);
+
+  const db = await stored(who.tripId, [id]);
+  expect(db.itineraries.map((i) => [i.id, i.version, i.is_current])).toEqual([[held.itineraries[0].id, 1, false], [newer, 2, true]]);
+  expect(db.operations[id]).toEqual([{ status: 'completed', itinerary_id: held.itineraries[0].id }]);
+  expect(db.orphans).toBe(0);
 });

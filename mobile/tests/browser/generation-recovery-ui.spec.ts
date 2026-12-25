@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { gate, itinerary, pendingRecords, signInTraveller, TripServer } from './tripServer';
+import { gate, itinerary, pendingRecords, reconnectLater, signInTraveller, TripServer } from './tripServer';
 
 /*
  * PR99-07/08 on the real screens: what the traveller sees after a refresh, a
@@ -209,6 +209,42 @@ test('RECON11: onboarding stays put while the plan is not there, then opens it',
   await expect(page).toHaveURL(/\/trip/);
   await expect(page.getByText('New Stop 1')).toBeVisible();
   expect(server.posts).toHaveLength(1);
+});
+
+/* PR99-14: the confirming read is held while the trip's own refetch, on
+   reconnect, brings in a newer plan. Onboarding only leaves for a plan the
+   build made, so staying here is how a false success would show. */
+test('ADOPT17: a newer plan arrives while the build is being confirmed: said, and not opened as this build’s plan', async ({ page }) => {
+  const server = new TripServer();
+  await open(page, server, '/onboarding/ready');
+  const cta = page.getByRole('button', { name: /Build|itinerary/ }).last();
+  await expect(cta).toBeEnabled({ timeout: 10_000 });
+
+  const travelling = gate();
+  let reads = 0;
+  await page.route('**/api/trips/trip-1', async (route) => {
+    if (route.request().method() !== 'GET' || server.made.length === 0 || ++reads > 1) return route.fallback();
+    const answer = { data: { id: 'trip-1', title: 'London', status: 'draft', journey_id: 'journey-1', itinerary: server.current } };
+    await travelling.wait();
+    return route.fulfill({ json: answer, headers: { 'access-control-allow-origin': '*' } });
+  });
+
+  await cta.click();
+  await expect.poll(() => reads).toBe(1);
+  server.current = { ...itinerary('elsewhere', 'Edited Elsewhere'), version: 2 };
+  const refetched = page.waitForResponse((answer) => answer.url().endsWith('/trips/trip-1'));
+  await reconnectLater(page);
+  await (await refetched).finished();
+  expect(reads).toBe(2);
+  travelling.open();
+
+  await expect(page.getByText("Your plan was updated elsewhere. We've kept the latest version available for you.")).toBeVisible();
+  await expect(page).toHaveURL(/onboarding\/ready/);
+  expect(server.posts).toHaveLength(1);
+  expect(server.statusChecks).toEqual([]);
+  expect(await pendingRecords(page)).toEqual([]);
+  await page.getByRole('button', { name: 'View latest plan' }).click();
+  await expect(page.getByText('Edited Elsewhere')).toBeVisible();
 });
 
 test('the recovery message is announced and fits a small screen', async ({ page }) => {
