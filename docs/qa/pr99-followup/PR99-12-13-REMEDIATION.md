@@ -56,6 +56,13 @@ Other browser fixtures also contain fixed 2026 dates. To find out whether any of
 
 Date night is the only failure. It already uses a relative day (`DATE_NIGHT_DAY`, three days ahead), so under the shift it asks the real, unshifted API for a day half a year or more away. That is a limit of the simulation, not of the fixture.
 
+This check now runs in CI as the `browser-date-shift` job, 7, 180 and 400 days ahead:
+
+- **How it works.** `tests/browser/support/date-shift.cjs` moves the clock of Playwright's runner, its workers and every browser context. The web export and the static server keep real time.
+- **Guard.** `date-shift.spec.ts` fails the run if either clock did not move, so a Playwright upgrade cannot turn it into a run that checks nothing.
+- **Excluded.** Date night is tagged `@server-clock` and left out, because the API's clock is not moved.
+- **Local result.** 550 of 550 at each offset; the normal suite is unchanged at 550 passed and 2 skipped.
+
 No other fixture date changes an outcome, because the app does not compare those dates with today. They are left fixed on purpose. Relative dates would make those tests less repeatable: London times would move by an hour in summer, and weekday labels would change.
 
 ## Invariants
@@ -170,5 +177,5 @@ Server queries per build are unchanged. A deadlock retry repeats the publish tra
 ## Known limits
 
 - The app has no analytics, so superseded or unconfirmed outcomes are not counted in production.
-- The date-shift check above is not in CI. A fixture that starts comparing its dates with today would only show up on the day it breaks.
+- The date-shift check moves only the app and the test process, not the API. Tests tagged `@server-clock` (date night) are left out of it.
 - Regressions beyond what these tests cover remain possible.
