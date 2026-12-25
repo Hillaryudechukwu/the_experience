@@ -1,6 +1,8 @@
 # PR #99 follow-up: release readiness
 
-**Engineering verdict: READY TO MERGE**, subject to the owner's review. Every P1 is implemented and covered by tests that fail without the fix. Both API engines, the browser suite and CI are green. No new audit exceptions were added. Device-only checks are listed below as BLOCKED, not passed.
+> **Historical.** This covers PR99-01 to PR99-06 at the commits it names. The final pass (PR99-07 to PR99-11, code at `cca845b`) is in `PR99-FINAL-RELEASE-READINESS.md`, which is current where the two differ.
+
+**Engineering verdict at the time: READY TO MERGE**, subject to the owner's review. Every P1 is implemented and covered by tests that fail without the fix. Both API engines, the browser suite and CI are green. No new audit exceptions were added. Device-only checks are listed below as BLOCKED, not passed.
 
 Merging, deploying and store submission are the owner's decisions. This document does not approve them.
 
@@ -22,12 +24,12 @@ Merging, deploying and store submission are the owner's decisions. This document
 
 ## Platform recommendations (for the owner)
 
-- **Web:** fit to ship after merge. Everything web-facing was exercised in the browser suite against a real API.
+- **Web:** see the final document for the current conditions. Everything web-facing was exercised in the browser suite against a real API.
 - **iOS:** the simulator pass (PR99-IOS-SIMULATOR-PASS.md) found two problems, both now fixed on this branch:
   - Built with Xcode 27, the app crashed at launch on iOS 27. Fixed by turning on `enableSceneSupport`.
   - The number pad hid the child-age box while typing.
 
-  Double tap, backgrounding, connection loss and recovery after a lost answer all passed. A real Wi-Fi to cellular switch on a physical phone, and the existing developer-facing offline error text, are still open.
+  Double tap, backgrounding, connection loss and recovery after a lost answer all passed. A real Wi-Fi to cellular switch on a physical phone is still open, as is the developer-facing offline text on Home.
 - **Android:** the same device pass as iOS, plus the back gesture during a build.
 
 ## Watch after release

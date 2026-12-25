@@ -1,5 +1,7 @@
 # PR #99 follow-up: remediation report
 
+> **Historical.** This covers PR99-01 to PR99-06 at the commits it names. The final pass (PR99-07 to PR99-11, code at `cca845b`) is in `PR99-FINAL-REMEDIATION-REPORT.md`, which is current where the two differ.
+
 Branch `fix/generation-review-agreement`, PR [#99](https://github.com/Hillaryudechukwu/the_experience/pull/99). No replacement PR, no new branch, no force push, no merge, no deploy.
 
 ## Commits added on top of 6843e63
@@ -73,7 +75,7 @@ None scales with the catalogue. Locks: one extra row lock (the operation key) in
 
 ## Not done, and why
 
-- **G23 device scenarios** (backgrounding, OS network switch, real cellular): BLOCKED. They need a device or simulator run.
+- **G23 device scenarios:** backgrounding, restart and lost connections have since passed on the iOS simulator. A real network switch, cellular, physical iPhones and Android are still BLOCKED (`PR99-NATIVE-ACCEPTANCE.md`).
 - **Per-group catalogue pricing:** no schema field, so it is covered through booking totals only.
 - **Café vs restaurant:** indistinguishable in OSM `food`.
 - **Lease heartbeat during a build:** not needed while builds stay well under 300 s; fenced if they do not.

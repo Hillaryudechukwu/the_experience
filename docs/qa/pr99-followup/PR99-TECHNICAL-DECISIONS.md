@@ -67,3 +67,23 @@ Each decision names what it rests on and what would change it.
 - OSM `amenity=cafe` and `restaurant` share the kind `food`, so a café can be offered as dinner if it has evening hours.
 - Driving times are not modelled.
 - Pint already fails on main for `ItineraryPlanner.php`, `DiscoveryController.php` and `routes/api.php`. Pint is not part of CI. Files this PR touched that were clean on main are clean now.
+
+## PR99-07 and PR99-08 Durable, honest recovery (25 Dec 2026)
+
+- The device keeps only a small record per account and trip, and the server decides what it means. `PR99-GENERATION-RECOVERY-DESIGN.md` has the full design.
+- AsyncStorage was used because the app already depends on it and the record is not secret.
+- Recovery never sends a build. Resending without a tap could build a plan nobody wants any more.
+- `Journey::planningRevision()` is a hash of the answers, not a counter, so it needs no column and does not move when a title is edited.
+- `POST /trips` reuses a trip only when the client asks (`reuse_existing`), so older apps behave as before.
+- A refusal counts only if the API wrote it, whatever the status code.
+
+## PR99-09 Saying what a travel limit did
+
+- The API reports facts (`applied`, `reason`, counts), and the app chooses the words.
+- An absent report means an older server, so the app makes no claim.
+- The app never asks for location by itself.
+
+## PR99-10 and PR99-11 Testing
+
+- Faults are made outside the product: in the browser's network layer, with a database lock, and with a local proxy for the simulator. There are no test routes.
+- No native test framework was added. `PR99-NATIVE-ACCEPTANCE.md` gives the reasons.

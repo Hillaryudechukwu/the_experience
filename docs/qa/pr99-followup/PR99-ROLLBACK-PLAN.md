@@ -1,5 +1,7 @@
 # PR #99 follow-up: rollback plan
 
+> **Historical.** This covers PR99-01 to PR99-06 at the commits it names. The final pass (PR99-07 to PR99-11, code at `cca845b`) is in `PR99-FINAL-ROLLBACK-PLAN.md`, which is current where the two differ.
+
 There are no migrations, so rollback is a code revert. No data repair is needed.
 
 ## Whole PR

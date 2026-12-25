@@ -1,6 +1,8 @@
 # WAYOA generation fixes: candidate handover (ISSUE-07 to ISSUE-14)
 
-**Candidate:** local branch `fix/generation-review-agreement`, cut from `main` at `cc768da`. All changes are uncommitted. Nothing was pushed, merged, deployed, emailed or sent to a supplier.
+> **Current status (25 Dec 2026):** this work is in PR #99, with code at `cca845b`. The figures below are historical, from 24 Dec. Current results are in `docs/qa/pr99-followup/PR99-FINAL-REMEDIATION-REPORT.md`.
+
+**Candidate at the time:** local branch `fix/generation-review-agreement`, cut from `main` at `cc768da`. All changes are uncommitted. Nothing was pushed, merged, deployed, emailed or sent to a supplier.
 **Date:** 24 Dec 2026.
 **Register:** `WAYOA-Generation-Regression-candidate.csv` (G01–G24).
 
@@ -186,6 +188,16 @@ In short:
 - **PR99-04.** Recovery after a lost response asks `GET trips/{trip}/generation-operations/{operation}`; it no longer infers success from a changed itinerary. A fenced lease means a superseded worker cannot publish. This supersedes risk 3 below: a build past 300 s is now fenced rather than double-published.
 - **PR99-05.** Onboarding asks for optional child ages, one per child. The server keeps them consistent with the number of children, and per-request snapshots keep only a count.
 - **G22 / G23.** Covered in the real UI. The tests found and fixed a double-tap double build and an unlabelled clear control. Device-only scenarios are BLOCKED.
+
+## PR #99 final pass (25 Dec 2026)
+
+- **PR99-07.** A build is remembered across refreshes, crashes and restarts, and never built twice for one tap.
+- **PR99-08.** Only a plan that was read back counts as success. A newer plan made elsewhere is kept.
+- **PR99-09.** Search says whether a travel limit was applied, and offers a way forward if not.
+- **PR99-10.** The app, API and database are tested together on PostgreSQL and MariaDB, in CI.
+- **PR99-11.** The iOS simulator pass is done. Android, physical iPhones and spoken screen-reader output are BLOCKED.
+
+Results at `cca845b`: API 918/918 on each database; browser 488 passed and 2 skipped; end to end 9/9 on each database. There are no migrations. Start with `PR99-FINAL-RELEASE-READINESS.md`.
 
 ## Rollback
 
