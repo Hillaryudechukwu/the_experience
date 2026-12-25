@@ -59,6 +59,11 @@ export class Connection {
   /** Answers the API gave, whether or not the app got them. */
   readonly answered: (Sent & { status: number })[] = [];
   rule: (request: Sent) => Verdict = () => 'pass';
+  /**
+   * Holds a real answer, already given by Laravel, before it reaches the app
+   * (or is lost): an answer still in transit. No answer is changed.
+   */
+  holdAnswer: (request: Sent) => Promise<void> | undefined = () => undefined;
 
   async attach(target: BrowserContext | Page) {
     await target.route(`${API}/**`, (route) => this.carry(route).catch(() => {}));
@@ -93,6 +98,7 @@ export class Connection {
     this.received.push(sent);
     const response = await route.fetch({ timeout: 60_000 });
     this.answered.push({ ...sent, status: response.status() });
+    await this.holdAnswer(sent);
     if (verdict === 'lose_answer') return route.abort('connectionreset');
 
     return route.fulfill({ response, headers: { ...response.headers(), ...CORS } });
@@ -169,3 +175,30 @@ export const pendingIds = (page: Page) =>
       .filter((key) => key.startsWith('experience.generation.v1:'))
       .flatMap((key) => (JSON.parse(localStorage.getItem(key) ?? '[]') as { operationId: string }[]).map((r) => r.operationId)),
   );
+
+/** A promise a test opens when it chooses. */
+export function deferred() {
+  let open!: () => void;
+  const promise = new Promise<void>((done) => (open = done));
+  return { promise, open };
+}
+
+/**
+ * Every plan version the trip screen renders, in order, from the first paint.
+ * Read from the page ("Version N"), so it is what the traveller saw, however
+ * briefly. Test-only: an init script in this browser, nothing in the app.
+ */
+export async function watchRenderedVersions(target: BrowserContext | Page) {
+  await target.addInitScript(() => {
+    const seen: string[] = [];
+    (window as unknown as { __versionsSeen: string[] }).__versionsSeen = seen;
+    const look = () => {
+      const found = (document.body?.innerText.match(/Version \d+(?= ·)/g) ?? []).join(',');
+      if (seen[seen.length - 1] !== found) seen.push(found);
+    };
+    new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true });
+  });
+}
+
+export const renderedVersions = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __versionsSeen: string[] }).__versionsSeen.filter(Boolean));

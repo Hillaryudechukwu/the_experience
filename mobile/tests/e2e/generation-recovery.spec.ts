@@ -3,7 +3,23 @@ import { randomUUID } from 'node:crypto';
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { API, buildElsewhere, Connection, holdTrip, installed, isBuild, isTripRead, pendingIds, stored, traveller, type Traveller } from './harness';
+import {
+  API,
+  buildElsewhere,
+  Connection,
+  deferred,
+  holdTrip,
+  installed,
+  isBuild,
+  isTripRead,
+  pendingIds,
+  renderedVersions,
+  stored,
+  traveller,
+  watchRenderedVersions,
+  type Sent,
+  type Traveller,
+} from './harness';
 
 /*
  * PR99-10: the exported app, the real Laravel API and a real database. Every
@@ -152,7 +168,7 @@ test('E2E06: finished, but the trip will not load: kept, then shown without anot
   const connection = await openTrip(page, who);
   connection.rule = (r) => (isBuild(r) ? 'lose_answer' : isTripRead(r) ? 'lose_request' : 'pass');
   await buildButton(page).click();
-  await expect(page.getByText(/Your plan is ready, but we could not load it/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/Your plan has been created, but we couldn't confirm the latest version/)).toBeVisible({ timeout: 30_000 });
   expect(await pendingIds(page)).toEqual(connection.operationIds());
 
   connection.restore();
@@ -277,5 +293,140 @@ test('a lost answer while creating the trip does not leave two trips', async ({ 
   connection.restore();
   await buildButton(page).click();
   await expect(rebuild(page)).toBeVisible({ timeout: 30_000 });
+  await onePublishedPlan(who, connection);
+});
+
+/*
+ * PR99-12 / PR99-13: the build's own answer, intact and real, but late. Every
+ * plan version the screen renders is recorded from the first paint, so a plan
+ * shown for an instant and then replaced still counts.
+ */
+
+test('E2E09: a successful answer held in transit while another device publishes: the older plan is never shown', async ({ page, request }) => {
+  const who = await traveller(request);
+  await watchRenderedVersions(page);
+  const connection = await openTrip(page, who);
+  const inTransit = deferred();
+  connection.holdAnswer = (r) => (isBuild(r) && connection.buildAnswers().length === 1 ? inTransit.promise : undefined);
+
+  await buildButton(page).click();
+  await expect.poll(() => connection.buildAnswers().map((r) => r.status), { timeout: 30_000 }).toEqual([201]);
+  const [id] = connection.operationIds();
+  const held = await stored(who.tripId, [id]);
+  expect(held.itineraries.map((i) => [i.version, i.is_current])).toEqual([[1, true]]);
+
+  const newer = await buildElsewhere(request, who, `other-device-${randomUUID()}`);
+  inTransit.open();
+
+  await expect(page.getByText(/Your plan was updated elsewhere/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('Version 2', { exact: false })).toBeVisible();
+  expect(await renderedVersions(page)).not.toContain('Version 1');
+  await page.getByRole('button', { name: 'View latest plan' }).click();
+  await expect(page.getByText(/updated elsewhere/)).toHaveCount(0);
+  expect(await renderedVersions(page)).toEqual(['Version 2']);
+
+  const db = await stored(who.tripId, [id]);
+  expect(connection.builds()).toHaveLength(1);
+  expect(db.itineraries.map((i) => [i.version, i.is_current])).toEqual([[1, false], [2, true]]);
+  expect(db.itineraries[1].id).toBe(newer);
+  expect(db.operations[id]).toEqual([{ status: 'completed', itinerary_id: held.itineraries[0].id }]);
+  expect(db.orphans).toBe(0);
+  expect(await pendingIds(page)).toEqual([]);
+});
+
+test('E2E10: the answer is lost after another device published, and the resend replays a plan no longer current: superseded', async ({ page, request }) => {
+  const who = await traveller(request);
+  await watchRenderedVersions(page);
+  const connection = await openTrip(page, who);
+  const inTransit = deferred();
+  const firstBuild = (r: Sent) => isBuild(r) && connection.builds().length === 0;
+  connection.rule = (r) => (firstBuild(r) ? 'lose_answer' : r.path.includes('/generation-operations/') ? 'lose_request' : 'pass');
+  connection.holdAnswer = (r) => (isBuild(r) && connection.buildAnswers().length === 1 ? inTransit.promise : undefined);
+
+  await buildButton(page).click();
+  await expect.poll(() => connection.buildAnswers().length, { timeout: 30_000 }).toBe(1);
+  await buildElsewhere(request, who, `other-device-${randomUUID()}`);
+  inTransit.open();
+
+  await expect(page.getByText(/Your plan was updated elsewhere/)).toBeVisible({ timeout: 30_000 });
+  expect(await renderedVersions(page)).not.toContain('Version 1');
+  const [id] = connection.operationIds();
+  /* The resend named the same operation and made nothing new. */
+  expect(connection.builds().map((r) => r.operationId)).toEqual([id, id]);
+  const db = await stored(who.tripId, [id]);
+  expect(db.itineraries.map((i) => [i.version, i.is_current])).toEqual([[1, false], [2, true]]);
+  expect(await pendingIds(page)).toEqual([]);
+});
+
+test('E2E11: the answer arrives but the trip cannot be read to confirm it: said, kept, then confirmed without another build', async ({ page, request }) => {
+  const who = await traveller(request);
+  await watchRenderedVersions(page);
+  const connection = await openTrip(page, who);
+  let confirming = true;
+  connection.rule = (r) => (confirming && isTripRead(r) && connection.buildAnswers().length > 0 ? 'lose_request' : 'pass');
+
+  await buildButton(page).click();
+  await expect(page.getByText(/Your plan has been created, but we couldn't confirm the latest version/)).toBeVisible({ timeout: 30_000 });
+  expect(await renderedVersions(page)).toEqual([]);
+  expect(await pendingIds(page)).toEqual(connection.operationIds());
+
+  confirming = false;
+  await page.getByRole('button', { name: 'Check again' }).click();
+  await expect(rebuild(page)).toBeVisible({ timeout: 15_000 });
+  expect(await renderedVersions(page)).toEqual(['Version 1']);
+  expect(await pendingIds(page)).toEqual([]);
+  expect(connection.builds()).toHaveLength(1);
+  await onePublishedPlan(who, connection);
+});
+
+test('E2E12: two devices whose answers arrive in reverse order both end on the newer plan', async ({ browser, request }) => {
+  const who = await traveller(request);
+  const [first, second] = [await browser.newContext(), await browser.newContext()];
+  try {
+    const [one, two] = [await first.newPage(), await second.newPage()];
+    await watchRenderedVersions(one);
+    await watchRenderedVersions(two);
+    const [lineOne, lineTwo] = [await openTrip(one, who), await openTrip(two, who)];
+    const inTransit = deferred();
+    lineOne.holdAnswer = (r) => (isBuild(r) ? inTransit.promise : undefined);
+
+    await buildButton(one).click();
+    await expect.poll(() => lineOne.buildAnswers().length, { timeout: 30_000 }).toBe(1);
+    await buildButton(two).click();
+    await expect(two.getByText('Version 2', { exact: false })).toBeVisible({ timeout: 30_000 });
+    inTransit.open();
+
+    await expect(one.getByText(/Your plan was updated elsewhere/)).toBeVisible({ timeout: 15_000 });
+    await expect(one.getByText('Version 2', { exact: false })).toBeVisible();
+    expect(await renderedVersions(one)).not.toContain('Version 1');
+    expect(await renderedVersions(two)).toEqual(['Version 2']);
+    const ids = [...lineOne.operationIds(), ...lineTwo.operationIds()];
+    expect(new Set(ids).size).toBe(2);
+    const db = await stored(who.tripId, ids);
+    expect(db.itineraries.map((i) => [i.version, i.is_current])).toEqual([[1, false], [2, true]]);
+    expect(db.orphans).toBe(0);
+  } finally {
+    await first.close();
+    await second.close();
+  }
+});
+
+test('E2E13: an ordinary build costs one send and one trip read, and shows its plan once', async ({ page, request }) => {
+  const who = await traveller(request);
+  await watchRenderedVersions(page);
+  const connection = await openTrip(page, who);
+  const before = connection.received.length;
+
+  await buildButton(page).click();
+  await expect(rebuild(page)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Version 1', { exact: false })).toBeVisible();
+  /* Whatever else the screen asks for afterwards, the build itself is settled. */
+  await expect.poll(() => pendingIds(page)).toEqual([]);
+
+  const after = connection.received.slice(before);
+  expect(after.filter(isBuild)).toHaveLength(1);
+  expect(after.filter((r) => r.path.includes('/generation-operations/'))).toEqual([]);
+  expect(after.filter(isTripRead)).toHaveLength(1);
+  expect(await renderedVersions(page)).toEqual(['Version 1']);
   await onePublishedPlan(who, connection);
 });
