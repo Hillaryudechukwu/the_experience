@@ -1,10 +1,10 @@
 # PR #99: final release readiness
 
-25 Dec 2026, code at `cca845b`. These are engineering recommendations. The decisions belong to the owner, and green CI does not approve a commercial release.
+25 Dec 2026, code at `3ba33b6` (updated after PR99-12 and PR99-13; first issued at `cca845b`). These are engineering recommendations. The decisions belong to the owner, and green CI does not approve a commercial release.
 
 | Decision | Recommendation | Why |
 |---|---|---|
-| Engineering | **GO** | PR99-01 to 09 are fixed and tested on both databases; PR99-10 is in CI. PR99-11 is partly blocked by missing devices |
+| Engineering | **GO** | PR99-01 to 09, 12 and 13 are fixed and tested on both databases; PR99-10 is in CI. PR99-11 is partly blocked by missing devices |
 | Merge to `main` | **GO** | CI must be green on the final head, and the owner should review. No migration |
 | Staging | **GO** | Deploy the API first, then the web build |
 | Production web | **CONDITIONAL GO** | Needs a staging check with live routing and opening-hours data; tests used seeded data |
@@ -34,3 +34,9 @@ Older apps work with the new API, and the new app works with the older API. Deta
 - `409 journey_changed` responses.
 - Status calls compared with builds.
 - The reasons in `search.travel_limit_not_applied`.
+
+## PR99-12 and PR99-13
+
+- **Staging check.** Open the same trip in two browsers, build in one, rebuild in the other, and check that the first never shows the older plan.
+- **What to watch.** Reports of "couldn't confirm the latest version" that do not clear once the traveller is online.
+- **MariaDB/MySQL.** A first build no longer fails with a deadlock under concurrent builds. Watch for `Deadlock found` in the API log; it should now appear only if all three attempts fail.

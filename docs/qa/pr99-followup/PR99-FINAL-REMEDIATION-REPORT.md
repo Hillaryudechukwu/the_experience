@@ -104,3 +104,9 @@ The three high advisories are GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff and GHSA-
 - Browsers without Web Locks rely on the server to stop two tabs publishing over each other.
 - Home shows developer wording when it cannot connect, and breaks words at the largest text sizes.
 - Three PHP files (`AssistantToolbox`, `ItineraryPlanner`, `DiscoveryController`) fail Pint, as they did before. Pint is not in CI.
+
+## Follow-up: PR99-12 and PR99-13 (25 Dec 2026)
+
+A late successful answer could put an older plan on screen (PR99-12, P1). A read-back marked not current was accepted (PR99-13, P2). Both are fixed in `a8aa238`. The repeated runs also found a MariaDB publish deadlock, now retried (`8542c0a`), and a date-dependent browser test (A09, `3ba33b6`). Tested code: `3ba33b6`.
+
+Full details: `PR99-12-13-REMEDIATION.md` and `PR99-12-13-REGRESSION.csv`. One row above is now out of date: a normal build is 1 POST plus 1 trip read, and was 1 POST plus 1 trip refetch before. The total is unchanged.

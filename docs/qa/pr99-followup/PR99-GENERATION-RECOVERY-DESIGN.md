@@ -49,14 +49,14 @@ The server key is `sha256(account | trip | operation id)` in `idempotency_keys`.
 stateDiagram-v2
     [*] --> prepared: tap, id saved
     prepared --> submitted: request sent
-    submitted --> [*]: plan returned and current
+    submitted --> completed_pending_reconciliation: plan returned (PR99-12: always confirmed)
     submitted --> in_progress: server still building
     submitted --> recovery_pending: no answer, or signed out
     in_progress --> completed_pending_reconciliation: server says completed
     recovery_pending --> completed_pending_reconciliation: server says completed
     recovery_pending --> submitted: server has nothing, traveller taps again (same id)
     completed_pending_reconciliation --> [*]: trip read back, recovered or superseded
-    completed_pending_reconciliation --> completed_pending_reconciliation: trip will not load
+    completed_pending_reconciliation --> completed_pending_reconciliation: trip will not load, or its plan is not current
     submitted --> [*]: refused by the API, nothing changed
 ```
 
@@ -88,11 +88,11 @@ sequenceDiagram
 
 | Outcome | When | Record | Traveller sees |
 |---|---|---|---|
-| completed / recovered | The operation's plan is the current one | Deleted | The plan |
-| superseded | The operation finished, but a newer plan is current | Deleted | The newer plan stays, with "View latest plan" |
+| completed / recovered | The trip, read after the build, holds the operation's plan as current (completed: its answer arrived; recovered: it was lost) | Deleted | The plan |
+| superseded | The operation finished, but the trip, read after it, holds another current plan | Deleted | "Your plan was updated elsewhere. We've kept the latest version available for you." / View latest plan |
 | in_progress | The server is still building | Kept | Still being built |
 | recovery_pending: unreachable | No answer, or an answer the API did not write | Kept | "We couldn't reconnect to check your plan", Check again |
-| recovery_pending: not_retrieved | Finished, but the trip will not load | Kept | "Your plan is ready, but we could not load it" |
+| recovery_pending: not_retrieved | Finished, but the trip will not load, or its plan is missing, not current, malformed or another trip's | Kept, with the itinerary id | "Your plan has been created, but we couldn't confirm the latest version. We'll check again when you reconnect." / Check again |
 | recovery_pending: signed_out | The sign-in expired | Kept | Sign in |
 | recovery_pending: not_started | The server has nothing for this id | Kept | Build again (same id) |
 | not_saved | The device cannot save the record | None; nothing was sent | Asked whether to build without a safety net |
@@ -144,3 +144,38 @@ Queries measured on PostgreSQL: a build runs 2 more than before (97 against 95 f
 - Changes to the traveller's profile (pace, interests) are not part of the journey revision.
 - `POST /journeys` has no protection against a lost answer.
 - Accounts that signed in before this version are filed under a one-way fingerprint of their token until they next sign in. If that session expires with a build pending, signing in again does not find the record. The trip still shows its plan.
+
+## Confirming a finished build (PR99-12, PR99-13)
+
+A build's answer names the plan it made. It does not say which plan the trip holds when the answer arrives. So every finished build, answered or recovered, goes through one step, `reconcilePublishedItinerary` in `src/lib/generationRecovery.ts`:
+
+1. Write the operation's itinerary id to the record (`completed_pending_reconciliation`), so a restart resumes here without resending.
+2. Read the trip.
+3. Settle nothing if the read fails, names another trip, has no plan, or has a plan marked `is_current: false`. Keep the record as `recovery_pending: not_retrieved`.
+4. Otherwise put the trip in the cache and settle the record (and only older ones). The outcome is `completed` or `recovered` if it is the operation's plan, and `superseded` if it is not.
+
+The cache write (`src/lib/itineraryFreshness.ts`) only moves forward:
+
+- it cancels any trip read in flight;
+- it replaces a cache older than this read;
+- it replaces a cache written by a read that finished meanwhile only with a plainly newer plan: a higher `version`, or for the same plan a higher or equal `edit_revision`.
+
+Version alone cannot order reads, because accepting an older rebuild proposal makes a lower version current (API-CURRENT-06).
+
+The confirming read replaces the trip refetch the screen used to make after a build, so a build still costs one POST and one trip read. The client never writes publication state and never promotes a plan.
+
+```mermaid
+sequenceDiagram
+    participant A as App (device 1)
+    participant S as API
+    participant B as Device 2
+    A->>S: POST generate-itinerary (op 1)
+    S->>S: publish plan v1 (current)
+    S-->>A: 201 plan v1, is_current true (slow)
+    B->>S: POST generate-itinerary (op 2)
+    S->>S: publish plan v2 (current)
+    Note over A: answer arrives late
+    A->>S: GET trip
+    S-->>A: trip with plan v2
+    A->>A: superseded: show v2, never v1
+```

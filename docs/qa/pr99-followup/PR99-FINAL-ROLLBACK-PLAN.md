@@ -16,6 +16,7 @@ There are no migrations, so rollback is a code revert. No data needs repair. Thi
 | 1 | App (330e33b, 855abb0, 301dd76) | Web: redeploy the previous build. Stores: ship a new build or an update. The app forgets pending builds on restart again |
 | 2 | API (dbcc6a1, 1216f27) | Edits during a build are no longer refused, and `reuse_existing` is ignored |
 | 3 | Tests and CI (cca845b; revert it first if CI must stay green) | Revert with the code they cover |
+| 0 | PR99-12/13 (a8aa238 app; 8542c0a API deadlock retry; ee525cf, fdb3428, 3ba33b6 tests) | Reverting the app brings back the late-answer and not-current defects. Revert its tests (generation-stale, itinerary-freshness, E2E09–13) with it. Reverting 8542c0a brings back occasional 500s on concurrent first builds on MariaDB/MySQL. Revert newest first |
 
 The two can be reverted separately:
 

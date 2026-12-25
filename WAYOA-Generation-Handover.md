@@ -199,6 +199,25 @@ In short:
 
 Results at `cca845b`: API 918/918 on each database; browser 488 passed and 2 skipped; end to end 9/9 on each database. There are no migrations. Start with `PR99-FINAL-RELEASE-READINESS.md`.
 
+## PR #99 targeted follow-up: PR99-12 and PR99-13 (25 Dec 2026)
+
+- **PR99-12 (P1).** A late successful answer could put an older plan on screen. Every finished build is now confirmed by reading the trip, and the trip cache only moves forward.
+- **PR99-13 (P2).** A read-back marked not current was accepted. It now keeps the build pending and is checked again.
+- **Found along the way.**
+  - A MariaDB deadlock on concurrent first builds is now retried (P2, pre-existing).
+  - Browser test A09 failed after 07:00 UTC on 25 Dec 2026, because its fixture is dated that day. It now uses a fixed browser clock.
+
+Results at `3ba33b6`:
+
+| Check | Result |
+|---|---|
+| API, each database | 925/925 |
+| Browser suite | 546 passed, 2 skipped. A09 failed in both projects before its clock fix; afterwards it passed 6 of 6 |
+| End to end, each database | 14/14 |
+| Repetition | 670/670 service-level, 70/70 PostgreSQL E2E, 140/140 MariaDB E2E |
+
+There are no migrations and no API contract change. Details: `docs/qa/pr99-followup/PR99-12-13-REMEDIATION.md`.
+
 ## Rollback
 
 - Before commit: `git checkout main`, and remove the untracked files listed in the PR summary.
