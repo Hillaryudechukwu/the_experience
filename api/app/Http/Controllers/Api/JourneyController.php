@@ -56,7 +56,8 @@ class JourneyController extends ApiController
             'mission_interpreted_by' => 'rules',
         ]));
 
-        return response()->json(['data' => $this->present($journey->load(['destination', 'anchors']))], 201);
+        /* Read back, so the revision is the one every later read gives. */
+        return response()->json(['data' => $this->present($journey->fresh(['destination', 'anchors']))], 201);
     }
 
     public function show(Request $request, string $journey): JsonResponse
@@ -266,6 +267,7 @@ class JourneyController extends ApiController
             'must_do' => $journey->must_do,
             'avoid' => $journey->avoid,
             'accessibility_mode' => $journey->accessibility_mode,
+            'revision' => $journey->planningRevision(),
             'anchors' => $journey->anchors->map(fn ($a) => $this->presentAnchor($a))->all(),
         ];
     }

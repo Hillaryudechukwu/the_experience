@@ -15,6 +15,7 @@ use App\Domains\Itineraries\Exceptions\PlanNotPublished;
 use App\Domains\Itineraries\Support\DailyBudget;
 use App\Domains\Itineraries\Support\DiningEligibility;
 use App\Domains\Itineraries\Support\PartyCost;
+use App\Domains\Itineraries\Exceptions\JourneyChanged;
 use App\Domains\Itineraries\Exceptions\StalePlan;
 use App\Domains\Places\Services\OpeningHours;
 use App\Domains\Journeys\Models\Journey;
@@ -73,6 +74,7 @@ class ItineraryPlanner
 
         $journey = $trip->journey()->with(['destination', 'anchors'])->firstOrFail();
         $dates = $this->dateRange($journey, $options);
+        $answers = $journey->planningRevision();
 
         /* What the plan was when this generation started. A manual edit that
            lands while we plan wins: publishing over it would lose that edit. */
@@ -142,7 +144,7 @@ class ItineraryPlanner
             'routing_legs' => count($this->legs),
         ];
 
-        return $this->persist($trip, $plans, $journey, (bool) ($options['make_current'] ?? true), $basisIdentity, $metrics, $beforePublish);
+        return $this->persist($trip, $plans, $journey, (bool) ($options['make_current'] ?? true), $basisIdentity, $metrics, $beforePublish, $answers);
     }
 
     /**
@@ -1013,7 +1015,7 @@ class ItineraryPlanner
      * @param  array{0: string, 1: int}|null  $basis  current plan id and revision when generation began
      * @param  array<string, int>  $metrics
      */
-    private function persist(Trip $trip, array $plans, Journey $journey, bool $makeCurrent = true, ?array $basis = null, array $metrics = [], ?Closure $beforePublish = null): Itinerary
+    private function persist(Trip $trip, array $plans, Journey $journey, bool $makeCurrent = true, ?array $basis = null, array $metrics = [], ?Closure $beforePublish = null, ?string $answers = null): Itinerary
     {
         $this->assertNoAnchorConflicts($plans, $journey);
         $timezone = $journey->destination->timezone;
@@ -1038,7 +1040,7 @@ class ItineraryPlanner
             }
         }
 
-        $itinerary = DB::transaction(function () use ($trip, $plans, $makeCurrent, $basis, $placements, $metrics, $journey, $beforePublish) {
+        $itinerary = DB::transaction(function () use ($trip, $plans, $makeCurrent, $basis, $placements, $metrics, $journey, $beforePublish, $answers) {
             // Serialise concurrent generations for one trip so they can't both claim the next version.
             $trip->newQuery()->whereKey($trip->getKey())->lockForUpdate()->first();
 
@@ -1048,6 +1050,15 @@ class ItineraryPlanner
                 $now = $current === null ? null : [(string) $current->id, (int) ($current->edit_revision ?? 0)];
                 if ($now !== $basis) {
                     throw new StalePlan((int) ($current->edit_revision ?? 0));
+                }
+
+                /* So does an edit to the trip itself: a plan for the old dates
+                   or party must not replace one the traveller can still use.
+                   Locked, so an edit waits for this publish or is seen by it. */
+                $latest = Journey::query()->whereKey($journey->getKey())->lockForUpdate()->firstOrFail();
+                $latest->setRelation('anchors', $latest->anchors()->lockForUpdate()->get());
+                if ($answers !== null && $latest->planningRevision() !== $answers) {
+                    throw new JourneyChanged;
                 }
             }
 

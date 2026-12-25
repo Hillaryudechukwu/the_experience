@@ -8,6 +8,7 @@ use App\Domains\Bookings\Models\IdempotencyKey;
 use App\Domains\Bookings\Services\IdempotencyGuard;
 use App\Domains\Bookings\Services\IdempotencyLease;
 use App\Domains\Bookings\Services\LeaseLost;
+use App\Domains\Identity\Models\GuestSession;
 use App\Domains\Itineraries\Services\ItineraryDayPresenter;
 use App\Domains\Itineraries\Services\ItineraryPlanner;
 use App\Domains\Itineraries\Services\ItineraryReplanner;
@@ -15,12 +16,14 @@ use App\Domains\Itineraries\Services\PlanReviewService;
 use App\Domains\Itineraries\Services\RepeatAcknowledgementMap;
 use App\Domains\Journeys\Models\Journey;
 use App\Domains\Places\Support\ImageUrl;
+use App\Domains\Shared\ValueObjects\Actor;
 use App\Domains\Trips\Models\Itinerary;
 use App\Domains\Trips\Models\ItineraryDay;
 use App\Domains\Trips\Models\Trip;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -42,17 +45,31 @@ class TripController extends ApiController
         $data = $request->validate([
             'journey_id' => ['required', 'uuid', 'exists:journeys,id'],
             'title' => ['sometimes', 'string', 'max:160'],
+            'reuse_existing' => ['sometimes', 'boolean'],
         ]);
 
         $actor = $this->actor($request);
         $journey = Journey::with('destination')->ownedBy($actor)->findOrFail($data['journey_id']);
 
-        $trip = Trip::create(array_merge($actor->ownerAttributes(), [
+        $create = fn (): Trip => Trip::create(array_merge($actor->ownerAttributes(), [
             'journey_id' => $journey->id,
             'title' => $data['title'] ?? $journey->destination->name,
         ]));
 
-        return response()->json(['data' => $this->present($trip)], 201);
+        if (! ($data['reuse_existing'] ?? false)) {
+            return response()->json(['data' => $this->present($create())], 201);
+        }
+
+        /* The app wants the journey's trip, whether or not an earlier answer
+           was lost. The journey row serialises simultaneous requests. */
+        [$trip, $created] = DB::transaction(function () use ($actor, $journey, $create): array {
+            Journey::query()->whereKey($journey->getKey())->lockForUpdate()->first();
+            $existing = Trip::query()->ownedBy($actor)->where('journey_id', $journey->id)->latest('updated_at')->latest('id')->lockForUpdate()->first();
+
+            return $existing === null ? [$create(), true] : [$existing, false];
+        });
+
+        return response()->json(['data' => $this->present($trip)], $created ? 201 : 200);
     }
 
     public function show(Request $request, string $trip): JsonResponse
@@ -108,7 +125,7 @@ class TripController extends ApiController
             try {
                 $result = $this->idempotency->run(
                     'generate-itinerary',
-                    hash('sha256', $this->actor($request)->key().'|'.$model->id.'|'.$operationId),
+                    $this->operationKey($this->actor($request), $model, $operationId),
                     $options,
                     fn (IdempotencyLease $lease) => ['itinerary_id' => (string) $generate($lease)->id],
                     null,
@@ -118,6 +135,8 @@ class TripController extends ApiController
                     leased: true,
                 );
             } catch (LeaseLost) {
+                Log::info('itinerary.generation', ['outcome' => 'lease_lost']);
+
                 return response()->json([
                     'code' => 'generation_superseded',
                     'message' => 'A newer attempt took over this plan. Check your trip for the result.',
@@ -130,6 +149,8 @@ class TripController extends ApiController
                     throw $e;
                 }
 
+                Log::info('itinerary.generation', ['outcome' => 'duplicate_refused']);
+
                 return response()->json([
                     'code' => str_contains($e->getMessage(), 'different request') ? 'operation_reused' : 'generation_in_progress',
                     'message' => str_contains($e->getMessage(), 'different request')
@@ -141,6 +162,7 @@ class TripController extends ApiController
             $itinerary = Itinerary::where('trip_id', $model->id)->findOrFail($result['response']['itinerary_id']);
             $replayed = (bool) $result['replayed'];
         }
+        Log::info('itinerary.generation', ['outcome' => $replayed ? 'replayed' : 'completed']);
 
         return response()->json([
             'data' => $this->presentItinerary($itinerary->fresh(['days.items'])),
@@ -158,11 +180,24 @@ class TripController extends ApiController
         $model = $this->find($request, $trip);
         $key = IdempotencyKey::query()
             ->where('scope', 'generate-itinerary')
-            ->where('key', hash('sha256', $this->actor($request)->key().'|'.$model->id.'|'.$operation))
+            ->where('key', $this->operationKey($this->actor($request), $model, $operation))
             ->first();
+
+        Log::info('itinerary.generation_status', ['status' => $key->status ?? 'unknown']);
 
         if ($key === null) {
             return response()->json(['data' => ['operation_id' => $operation, 'status' => 'unknown', 'itinerary_id' => null]]);
+        }
+
+        if ($key->status === 'in_progress') {
+            /* Stale: its worker died, so sending the same id again takes it over. */
+            return response()->json(['data' => [
+                'operation_id' => $operation,
+                'status' => 'in_progress',
+                'itinerary_id' => null,
+                'is_current' => false,
+                'stale' => $key->locked_at !== null && $key->locked_at->copy()->addSeconds(self::GENERATION_STALE_AFTER_SECONDS)->isPast(),
+            ]]);
         }
 
         $itineraryId = $key->status === 'completed' ? ($key->response['itinerary_id'] ?? null) : null;
@@ -173,6 +208,29 @@ class TripController extends ApiController
             'itinerary_id' => $itineraryId,
             'is_current' => $itineraryId !== null && Itinerary::whereKey($itineraryId)->where('trip_id', $model->id)->where('is_current', true)->exists(),
         ]]);
+    }
+
+    /**
+     * An operation belongs to whoever sent it. A guest who has since signed
+     * in is the same traveller (AdoptGuestSession moved the trip), so the
+     * operation they started as a guest is still theirs: without this it
+     * would look unknown, and be built a second time.
+     */
+    private function operationKey(Actor $actor, Trip $trip, string $operation): string
+    {
+        $key = fn (Actor $owner): string => hash('sha256', $owner->key().'|'.$trip->id.'|'.$operation);
+        $own = $key($actor);
+        if ($actor->userId === null) {
+            return $own;
+        }
+
+        $asGuest = GuestSession::query()->where('promoted_user_id', $actor->userId)->pluck('id')
+            ->map(fn ($id) => $key(new Actor(guestSessionId: (string) $id)))->all();
+        if ($asGuest === []) {
+            return $own;
+        }
+
+        return IdempotencyKey::query()->where('scope', 'generate-itinerary')->whereIn('key', $asGuest)->value('key') ?? $own;
     }
 
     /** Spec s8.3 — propose changes, never apply them silently. */
