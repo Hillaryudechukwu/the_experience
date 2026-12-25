@@ -166,6 +166,117 @@ class GenerationRecoveryTest extends TestCase
         $this->postJson('/api/trips', $body, ['X-Guest-Token' => $other->token])->assertNotFound();
     }
 
+    /*
+     * PR99-12 / PR99-13: what the app relies on to know which plan is the
+     * trip's own. The app shows a plan only after reading the trip, and keeps
+     * nothing the server marks as not current.
+     */
+
+    /** API-CURRENT-01: the trip carries its current plan, marked so, with the identity the app compares. */
+    public function test_the_trip_carries_its_current_plan_and_its_identity(): void
+    {
+        $trip = $this->trip();
+        $made = $this->build($trip, 'op-1')->assertCreated()->json('data');
+
+        $shown = $this->getJson("/api/trips/{$trip->id}", $this->headers())->assertOk()->json('data.itinerary');
+        $this->assertSame($made['id'], $shown['id']);
+        $this->assertTrue($shown['is_current']);
+        $this->assertSame(1, $shown['version']);
+        $this->assertSame(0, $shown['edit_revision']);
+    }
+
+    /** API-CURRENT-02: a newer build replaces the plan the trip shows, with a higher version, and leaves one current plan. */
+    public function test_a_newer_build_replaces_the_plan_the_trip_shows(): void
+    {
+        $trip = $this->trip();
+        $first = $this->build($trip, 'op-1')->json('data.id');
+        $second = $this->build($trip, 'op-2')->assertCreated()->json('data');
+
+        $shown = $this->getJson("/api/trips/{$trip->id}", $this->headers())->json('data.itinerary');
+        $this->assertSame($second['id'], $shown['id']);
+        $this->assertSame(2, $shown['version']);
+        $this->assertNotSame($first, $shown['id']);
+        $this->assertSame(1, Itinerary::where('trip_id', $trip->id)->where('is_current', true)->count());
+    }
+
+    /** API-CURRENT-03: replaying the older operation answers with its plan marked not current, and changes nothing. */
+    public function test_replaying_an_older_operation_says_its_plan_is_not_current(): void
+    {
+        $trip = $this->trip();
+        $first = $this->build($trip, 'op-1')->json('data.id');
+        $second = $this->build($trip, 'op-2')->json('data.id');
+
+        $this->build($trip, 'op-1')->assertOk()
+            ->assertJsonPath('data.id', $first)
+            ->assertJsonPath('data.is_current', false)
+            ->assertJsonPath('meta.replayed', true);
+
+        $this->getJson("/api/trips/{$trip->id}", $this->headers())->assertJsonPath('data.itinerary.id', $second);
+        $this->assertSame(2, Itinerary::where('trip_id', $trip->id)->count());
+    }
+
+    /** API-CURRENT-04: the status of a replaced operation names its plan and says it is no longer current. */
+    public function test_the_status_of_a_replaced_operation_says_it_is_not_current(): void
+    {
+        $trip = $this->trip();
+        $first = $this->build($trip, 'op-1')->json('data.id');
+        $path = "/api/trips/{$trip->id}/generation-operations/op-1";
+        $this->getJson($path, $this->headers())->assertJsonPath('data.is_current', true);
+
+        $this->build($trip, 'op-2');
+
+        $this->getJson($path, $this->headers())->assertOk()
+            ->assertJsonPath('data.status', 'completed')
+            ->assertJsonPath('data.itinerary_id', $first)
+            ->assertJsonPath('data.is_current', false);
+    }
+
+    /** API-CURRENT-05: reading the trip and the status, however often, never promotes an older plan. */
+    public function test_reading_never_promotes_an_older_plan(): void
+    {
+        $trip = $this->trip();
+        $this->build($trip, 'op-1');
+        $second = $this->build($trip, 'op-2')->json('data.id');
+
+        for ($read = 0; $read < 3; $read++) {
+            $this->getJson("/api/trips/{$trip->id}/generation-operations/op-1", $this->headers())->assertOk();
+            $this->getJson("/api/trips/{$trip->id}", $this->headers())->assertJsonPath('data.itinerary.id', $second);
+        }
+        $this->assertSame([$second], Itinerary::where('trip_id', $trip->id)->where('is_current', true)->pluck('id')->map(fn ($id) => (string) $id)->all());
+    }
+
+    /**
+     * API-CURRENT-06: accepting an earlier plan makes a lower version current
+     * again, with a higher edit revision. This is why the app does not order
+     * plans by version alone, and why it re-reads the trip.
+     */
+    public function test_accepting_an_earlier_plan_makes_a_lower_version_current(): void
+    {
+        $trip = $this->trip();
+        $first = $this->build($trip, 'op-1')->json('data.id');
+        $this->build($trip, 'op-2');
+
+        $this->postJson("/api/trips/{$trip->id}/itineraries/{$first}/accept", [], $this->headers())->assertOk();
+
+        $shown = $this->getJson("/api/trips/{$trip->id}", $this->headers())->json('data.itinerary');
+        $this->assertSame($first, $shown['id']);
+        $this->assertSame(1, $shown['version']);
+        $this->assertTrue($shown['is_current']);
+        $this->assertGreaterThan(0, $shown['edit_revision']);
+        $this->getJson("/api/trips/{$trip->id}/generation-operations/op-2", $this->headers())->assertJsonPath('data.is_current', false);
+    }
+
+    /** API-CURRENT-07: another traveller can read neither the trip nor the operation. */
+    public function test_another_traveller_cannot_read_the_plan_or_its_operation(): void
+    {
+        $trip = $this->trip();
+        $this->build($trip, 'op-1');
+        $stranger = ['X-Guest-Token' => GuestSession::create(['token' => Str::random(40)])->token];
+
+        $this->getJson("/api/trips/{$trip->id}", $stranger)->assertNotFound();
+        $this->getJson("/api/trips/{$trip->id}/generation-operations/op-1", $stranger)->assertNotFound();
+    }
+
     private function trip(): Trip
     {
         return Trip::create(['guest_session_id' => $this->guest->id, 'journey_id' => $this->journey->id, 'title' => 'Testville']);
