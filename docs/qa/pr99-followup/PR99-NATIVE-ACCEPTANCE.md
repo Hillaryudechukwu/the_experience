@@ -69,12 +69,17 @@ Everything is BLOCKED: no device. Run at least NATIVE05, 06, 07, 08, 14 and 16 b
 2. **The recovery warning was hard to read:** amber on pale amber, under 2:1 contrast. Warnings now use the normal text colour.
 3. **The Done bar vanished** when moving straight from one age box to the next. Each box now has its own; checked on the simulator.
 4. **VoiceOver was not told** about a running build, a slow build or an unapplied travel limit: live regions do not work on iOS. These are now announced in code.
+5. **A re-added age box lost its Done bar** (found in the re-run below). Removing a child and adding it back left the new box without Done. The boxes now use React Native's own Done toolbar; fixed in `b2f5b18` and checked on the simulator.
 
 ## Changes during the pass
 
 - NATIVE01, 03 and 04 to 06 ran after fix 1. NATIVE02 ran before fix 2, and the others after it.
 - NATIVE12 was run in full after fix 3.
 - Fix 4 came last. After it, the app was relaunched and one rebuild succeeded; the matrix was not repeated.
+
+## Re-run on the simulator (25 Dec 2026, afternoon)
+
+NATIVE01, 03 to 06, 08, 09 and 11 to 13 were run again, with the PR99-12 late answer and the PR99-13 unconfirmed plan. All passed after fix 5. The JavaScript came from the working tree while PR99-14 was being written in the same checkout, so those results are not pinned to `b2f5b18`. Details: `PR99-IOS-SIMULATOR-PASS.md`, "Re-run".
 
 ## Older problems seen, not changed here
 

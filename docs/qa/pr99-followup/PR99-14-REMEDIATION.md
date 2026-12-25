@@ -2,7 +2,7 @@
 
 25 Dec 2026. PR [#99](https://github.com/Hillaryudechukwu/the_experience/pull/99), branch `fix/generation-review-agreement`. Reviewed head before this work: `9ecc879`. Fix: `0b6cd91`. Tested code: `e364bc8`. Everything after it is documentation.
 
-**Summary.** A build's outcome is now about the plan the app kept, not the one it had just read. When the cache already holds a newer plan, the build is reported as `superseded` by that plan. No request was added. The change is in three app files; the API, database, dependencies and CI are unchanged. It was not re-run on the iOS simulator, a physical iPhone or Android.
+**Summary.** A build's outcome is now about the plan the app kept, not the one it had just read. When the cache already holds a newer plan, the build is reported as `superseded` by that plan. No request was added. The change is in three app files; the API, database, dependencies and CI are unchanged. It was not run on a physical iPhone or Android. An iOS simulator re-run that afternoon used an in-progress version of this change, not `0b6cd91`; see `PR99-IOS-SIMULATOR-PASS.md`, "Re-run".
 
 ## The finding (P2)
 

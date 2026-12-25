@@ -45,5 +45,9 @@ Older apps work with the new API, and the new app works with the older API. Deta
 
 Fixed in `0b6cd91`. A build's outcome now follows the plan the app kept, so a newer plan is no longer reported as this build's success. It is an app-only change with no new requests.
 
-- **Not re-checked:** the iOS simulator, a physical iPhone, Android and screen readers. The decisions above are unchanged.
+- **Not re-checked:** a physical iPhone, Android and screen readers. An iOS simulator re-run used an in-progress version of this change, not `0b6cd91` (`PR99-IOS-SIMULATOR-PASS.md`, "Re-run"). The decisions above are unchanged.
+
+## Simulator re-run
+
+The iOS simulator matrix passed again after one fix: a re-added child-age box lost its Done bar, fixed in `b2f5b18`. The decisions above are unchanged; the iOS store still needs the physical iPhone run.
 - **Staging check.** The two-browser check above also covers this. The first browser should say the plan was updated elsewhere.
